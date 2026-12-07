@@ -1,0 +1,23 @@
+[rmk]
+num_ble_profiles = 5
+num_split_peripherals = 1
+debounce_time = 5
+
+[event.action]
+channel_size = 16
+pubs = 1
+subs = 1
+
+[event.battery_adc]
+subs = 2
+
+[event.touch]
+channel_size = 16
+pubs = 1
+subs = 1
+
+[event.pointing]
+channel_size = 32
+
+[event.peripheral_connected]
+subs = 1

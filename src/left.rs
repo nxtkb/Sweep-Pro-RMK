@@ -1,0 +1,196 @@
+#![no_std]
+#![no_main]
+
+mod epd;
+mod keymap;
+mod radio;
+mod render;
+mod screen;
+mod screen_assets;
+
+use embassy_executor::Spawner;
+use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pull};
+use embassy_nrf::interrupt::{self, InterruptExt};
+use embassy_nrf::peripherals::{P0_09, P0_10, P0_11, P1_00, P1_06, P1_11, RNG, TWISPI0, USBD};
+use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
+use embassy_nrf::{bind_interrupts, gpio, rng, saadc, spim, usb};
+use embassy_time::Duration;
+use nrf_mpsl::Flash;
+use nrf_sdc::{self as sdc, mpsl};
+use panic_halt as _;
+use rmk::ble::{BleTransport, NUM_HOST_LINKS, SDC_PACKET_SIZE, SDC_RX_BUFFERS, SDC_TX_BUFFERS};
+use rmk::config::{DeviceConfig, PositionalConfig, RmkConfig};
+use rmk::debounce::default_debouncer::DefaultDebouncer;
+use rmk::event::{CursorConfig, PointingMode};
+use rmk::input_device::adc::{AnalogEventType, NrfAdc};
+use rmk::input_device::battery::BatteryProcessor;
+use rmk::input_device::pointing::{PointingProcessor, PointingProcessorConfig};
+use rmk::input_device::rotary_encoder::{ResolutionPhase, RotaryEncoder};
+use rmk::keyboard::Keyboard;
+use rmk::matrix::Matrix;
+use rmk::split::PeripheralMatrixConfig;
+use rmk::types::ble::BLE_ADV_NAME_MAX_LEN;
+use rmk::usb::UsbTransport;
+use rmk::watchdog::Nrf52Watchdog;
+use rmk::{KeymapData, initialize_keymap_and_storage, run_all};
+
+const PRODUCT_NAME: &str = "Sweep Pro RMK";
+const _: () = assert!(PRODUCT_NAME.len() <= BLE_ADV_NAME_MAX_LEN);
+
+bind_interrupts!(struct Irqs {
+    GPIOTE => gpio::InterruptHandler<P0_09>, gpio::InterruptHandler<P0_10>,
+        gpio::InterruptHandler<P1_11>, gpio::InterruptHandler<P1_06>,
+        gpio::InterruptHandler<P0_11>, gpio::InterruptHandler<P1_00>;
+    USBD => usb::InterruptHandler<USBD>;
+    SAADC => saadc::InterruptHandler;
+    RNG => rng::InterruptHandler<RNG>;
+    TWISPI0 => spim::InterruptHandler<TWISPI0>;
+    EGU0_SWI0 => mpsl::LowPrioInterruptHandler;
+    CLOCK_POWER => mpsl::ClockInterruptHandler, usb::vbus_detect::InterruptHandler;
+    RADIO => mpsl::HighPrioInterruptHandler;
+    TIMER0 => mpsl::HighPrioInterruptHandler;
+    RTC0 => mpsl::HighPrioInterruptHandler;
+});
+
+#[embassy_executor::main]
+async fn main(spawner: Spawner) {
+    let p = embassy_nrf::init(Default::default());
+    let mpsl_p =
+        mpsl::Peripherals::new(p.RTC0, p.TIMER0, p.TEMP, p.PPI_CH19, p.PPI_CH30, p.PPI_CH31);
+    let mpsl = radio::start_mpsl(mpsl_p, spawner);
+    let radio_p = sdc::Peripherals::new(
+        p.PPI_CH17, p.PPI_CH18, p.PPI_CH20, p.PPI_CH21, p.PPI_CH22, p.PPI_CH23, p.PPI_CH24,
+        p.PPI_CH25, p.PPI_CH26, p.PPI_CH27, p.PPI_CH28, p.PPI_CH29,
+    );
+    let mut rng = rng::Rng::new(p.RNG, Irqs);
+    let mut radio_mem = sdc::Mem::<
+        {
+            rmk::ble::calculate_sdc_memory_size(
+                1,
+                NUM_HOST_LINKS,
+                SDC_PACKET_SIZE,
+                SDC_TX_BUFFERS,
+                SDC_RX_BUFFERS,
+            )
+        },
+    >::new();
+    let controller = radio::build_sdc(radio_p, &mut rng, mpsl, &mut radio_mem, true).unwrap();
+    let driver = usb::Driver::new(p.USBD, Irqs, HardwareVbusDetect::new(Irqs));
+    let flash = Flash::take(mpsl, p.NVMC);
+
+    let rows = [
+        Input::new_async(p.P0_09, Irqs, Pull::Down),
+        Input::new_async(p.P0_10, Irqs, Pull::Down),
+        Input::new_async(p.P1_11, Irqs, Pull::Down),
+        Input::new_async(p.P1_06, Irqs, Pull::Down),
+    ];
+    let cols = [
+        Output::new(p.P1_13, Level::Low, OutputDrive::Standard),
+        Output::new(p.P1_15, Level::Low, OutputDrive::Standard),
+        Output::new(p.P0_02, Level::Low, OutputDrive::Standard),
+        Output::new(p.P0_29, Level::Low, OutputDrive::Standard),
+        Output::new(p.P0_31, Level::Low, OutputDrive::Standard),
+    ];
+    let mut matrix = Matrix::<_, _, _, { keymap::ROWS }, { keymap::COLS }, true>::new(
+        rows,
+        cols,
+        DefaultDebouncer::new(),
+    );
+    let mut encoder = RotaryEncoder::with_phase(
+        Input::new_async(p.P0_11, Irqs, Pull::Up),
+        Input::new_async(p.P1_00, Irqs, Pull::Up),
+        ResolutionPhase::new(1, false),
+        0,
+    );
+
+    interrupt::SAADC.set_priority(interrupt::Priority::P3);
+    let adc = saadc::Saadc::new(
+        p.SAADC,
+        Irqs,
+        saadc::Config::default(),
+        [saadc::ChannelConfig::single_ended(saadc::VddhDiv5Input)],
+    );
+    adc.calibrate().await;
+    let mut battery = NrfAdc::new(
+        adc,
+        [AnalogEventType::Battery],
+        [0],
+        Duration::from_secs(30),
+        None,
+    );
+    let mut battery_processor = BatteryProcessor::new(1, 5);
+
+    let mut spi_config = spim::Config::default();
+    spi_config.frequency = spim::Frequency::M4;
+    let mut screen = screen::Screen::new(epd::Epd::new(
+        spim::Spim::new_txonly(p.TWISPI0, p.P0_24, p.P0_22, Irqs, spi_config),
+        Output::new(p.P0_17, Level::High, OutputDrive::Standard),
+        Output::new(p.P0_20, Level::Low, OutputDrive::Standard),
+        Output::new(p.P1_04, Level::High, OutputDrive::Standard),
+        Input::new(p.P0_06, Pull::None),
+    ));
+
+    let config = RmkConfig {
+        device_config: DeviceConfig {
+            vid: 0x1d50,
+            pid: 0x615e,
+            manufacturer: "NXTKB",
+            product_name: PRODUCT_NAME,
+            ..DeviceConfig::default()
+        },
+        storage_config: radio::STORAGE,
+        ..Default::default()
+    };
+    let mut data =
+        KeymapData::new_with_encoder(keymap::KEYS, keymap::ENCODERS).with_touch(keymap::TOUCH);
+    let positions = PositionalConfig::default();
+    let mut behavior = keymap::behavior();
+    let (keymap, mut storage) = initialize_keymap_and_storage(
+        &mut data,
+        flash,
+        &config.storage_config,
+        &mut behavior,
+        &positions,
+    )
+    .await;
+    let mut keyboard = Keyboard::new(&keymap);
+    let mut pointing = PointingProcessor::new(
+        &keymap,
+        PointingProcessorConfig {
+            device_id: 0,
+            ..Default::default()
+        },
+    );
+    pointing.set_pointing_mode(PointingMode::Cursor(CursorConfig {
+        divisor_x: 2,
+        divisor_y: 2,
+        ..Default::default()
+    }));
+    let mut usb = UsbTransport::new(driver, config.device_config.clone());
+    let mut ble = BleTransport::new(
+        controller,
+        radio::address(0x6c),
+        config,
+        [PeripheralMatrixConfig {
+            rows: keymap::ROWS as u8,
+            cols: keymap::COLS as u8,
+            row_offset: 0,
+            col_offset: keymap::COLS as u8,
+        }],
+    );
+    let mut watchdog = Nrf52Watchdog::default_runner(p.WDT);
+    run_all!(
+        screen,
+        matrix,
+        encoder,
+        battery,
+        battery_processor,
+        storage,
+        usb,
+        ble,
+        keyboard,
+        pointing,
+        watchdog
+    )
+    .await;
+}
