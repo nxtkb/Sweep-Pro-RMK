@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NXTkb · Sweep Pro 墨水屏预览</title>
+<style>
+*{box-sizing:border-box} :root{--ink:#1d2b29;--muted:#65716e;--line:#dbe2df;--green:#007b68;--mint:#70ead2;--mono:ui-monospace,Menlo,monospace}
+body{margin:0;background:#eff2f0;color:var(--ink);font:14px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+button,input{font:inherit;color:inherit}button{cursor:pointer;font-weight:550;border:0;background:transparent;padding:0;border-radius:7px;white-space:nowrap}button:focus-visible,input:focus-visible{outline:3px solid #23bfaa;outline-offset:2px}button:hover{filter:brightness(.93)}button:active{transform:translateY(1px)}
+.shell{width:min(1120px,94vw);margin:0 auto;padding:clamp(14px,3.7vh,46px) 0}
+header,.row,.brand,.seg,footer,.tools,.actions,.state{display:flex;align-items:center}
+header,.row,.tools,footer,.state{justify-content:space-between}
+header{margin-bottom:22px}.brand{gap:12px}.mark{background:#008875;border-radius:11px;padding:9px;display:grid;place-items:center}
+strong{font-size:20px;letter-spacing:-.7px}h1{font-size:18px;font-weight:600;margin:0 0 0 4px;padding-left:16px;border-left:1px solid #becbc7}
+.actions{gap:18px}.export{display:flex;align-items:center;gap:8px;font-size:13px;color:white;background:#096d60;padding:11px 17px;border-radius:10px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 362px;box-shadow:0 10px 32px #1e383412;border-radius:20px;overflow:hidden;background:#fff;outline:1px solid #1728240a}
+.stage{background:#192522;color:#fcfffe;display:flex;flex-direction:column;padding:22px 26px 18px;min-width:0}
+.tools{gap:12px}.model{font-size:15px;font-weight:600;letter-spacing:.1px}.desc{font:11px var(--mono);color:#a6bdb6;margin-top:6px;letter-spacing:.3px}
+.seg{background:#edf1ef;padding:3px;border-radius:9px;gap:2px}
+.seg button{flex:1;min-height:30px;padding:0 7px;font-size:12px;color:#50605b}
+.seg button[aria-pressed=true]{background:#fff;box-shadow:0 1px 4px #1526201c;color:#006e5c}
+.tools .seg{background:#263733}.tools .seg button{color:#c6d9d5;padding:0 12px;font:13px var(--mono)}
+.tools .seg button[aria-pressed=true]{background:#e3f7ef;color:#183f37}
+.workspace{position:relative;flex:1;min-height:525px;display:grid;place-items:center;margin:14px 0;isolation:isolate}
+.workspace:before{content:"";position:absolute;inset:0;z-index:-1;background-image:radial-gradient(#8bbcb344 .85px,transparent 1px);background-position:center;background-size:17px 17px;mask-image:radial-gradient(ellipse,#000 48%,#0004 92%,transparent)}
+.frame{position:relative;background:#111816;padding:15px;border-radius:15px;border:1px solid #52605b;box-shadow:inset 1px 1px 2px #ffffff19,0 18px 30px #04070645,0 3px 0 #0e1714}
+.screen{position:relative;background:#e7eae2;border-radius:2px;overflow:hidden}
+canvas{display:block;image-rendering:pixelated;cursor:crosshair;mix-blend-mode:multiply;opacity:.91}
+#grid{position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 2px 4px #0002}
+.grid #grid{background-image:linear-gradient(to right,#58857942 1px, transparent 1px),linear-gradient(to bottom,#58857942 1px, transparent 1px);background-size:var(--px) var(--px)}
+.state{gap:10px;color:#b8cbc5;font:12px var(--mono);min-height:28px}
+#coords{color:#8fafa5}.state button{color:#c6d9d5;border:1px solid #425650;padding:6px 10px;font:12px -apple-system,sans-serif}
+.state button[aria-pressed=true]{color:var(--mint);border-color:#68ceba}
+aside{padding:23px 25px 20px}
+h2{margin:0;font-size:17px}#reset{color:#007663;font-size:13px;padding:4px}
+.group{padding-top:17px}.group+.group{margin-top:18px;border-top:1px solid var(--line)}
+.title{font-size:12px;font-weight:600;color:var(--muted);margin-bottom:9px}
+.row{gap:12px;font-size:13px;font-weight:500}.row+.row{margin-top:13px}
+#profile button{min-width:30px;min-height:24px;font:12px var(--mono)}
+#output{margin-bottom:13px}
+.switch{background:#ccd4d1;border-radius:40px;width:34px;height:20px;padding:3px;transition:background .15s}
+.switch:after{content:"";display:block;height:14px;width:14px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0002;transition:transform .15s}
+.switch[aria-pressed=true]{background:#00846f}.switch[aria-pressed=true]:after{transform:translateX(14px)}
+label{white-space:nowrap}#battery{flex:1;min-width:0;margin:0;accent-color:var(--green);cursor:pointer}output{font:600 13px var(--mono);color:#007863;min-width:38px;text-align:right}
+#layer{display:grid;grid-template-columns:repeat(3,1fr)}#layer button{font:600 12px var(--mono)}
+#mods{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:14px}
+#mods button{border:1px solid var(--line);font-size:11px;padding:7px 1px;color:#53655f}#mods b{font-size:18px;font-weight:500;display:block;margin-bottom:2px}
+#mods button[aria-pressed=true]{background:#e2f5ee;border-color:#1d9d85;color:#006554}
+#note{font-size:12px;line-height:1.55;color:var(--muted);margin:9px 0 0;min-height:37px}
+footer{gap:15px;margin:15px 3px 0;color:var(--muted);font-size:12px;line-height:1.65}
+.badge{font:11px var(--mono);display:flex;align-items:center;gap:6px}.badge:before{content:"";background:#008a75;border-radius:50%;height:7px;width:7px}#size{white-space:nowrap}
+@media(min-width:791px) and (max-height:830px){
+.shell{padding:14px 0}header{margin-bottom:13px}.group{padding-top:13px}.group+.group{margin-top:14px}
+.workspace{min-height:492px;margin:9px 0}footer{margin-top:11px}
+}
+@media(max-width:965px){main{grid-template-columns:minmax(0,1fr) 325px}aside{padding:19px}.stage{padding:18px}#coords{display:none}.tools .seg button{padding:0 8px}}
+@media(max-width:790px){.shell{max-width:590px}main{display:block}.workspace{min-height:0;height:min(92vw,516px)}.stage{padding:16px}h1{font-size:15px;padding-left:10px}.brand{gap:7px}.badge,strong{display:none}.export{padding:9px 11px}.model{font-size:13px}.desc{font-size:10px}header{margin-bottom:13px}footer{display:block}.state{font-size:11px}.tools .seg button{padding:0 7px}.frame{padding:10px}}
+</style>
+<div class="shell">
+<header>
+<div class="brand"><span class="mark"><svg width="26" height="24" viewBox="0 0 26 24" fill="white"><path d="M0 21 6.4 3H14l2.7 6.5H9.3L4.7 21Z M8 21l3.2-8.5h6.4L21 3h5l-7 18Z"/></svg></span><strong>NXTkb</strong><h1>墨水屏预览</h1></div>
+<div class="actions"><span class="badge">离线模拟</span><button class="export" id="export"><svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" fill="none"><path d="M10 2v10m-4-4 4 4 4-4M3 13v4h14v-4"/></svg>导出 PNG</button></div>
+</header>
+<main>
+<section class="stage">
+<div class="tools"><div><div class="model">Sweep Pro　/　左手</div><div class="desc">SSD1680 · 1.54″ · 1 BIT</div></div><div class="seg" id="zoom" aria-label="预览倍率"></div></div>
+<div class="workspace" id="work"><div class="frame"><div class="screen" id="screen"><canvas width="152" height="152" id="panel" aria-label="模拟墨水屏"></canvas><div id="grid"></div></div></div></div>
+<div class="state"><span id="size">152 × 152 px</span><span id="coords">X —　Y —</span><button id="gridBtn" aria-pressed="false">像素网格</button></div>
+</section>
+<aside>
+<div class="row"><h2>模拟状态</h2><button id="reset">恢复默认</button></div>
+<div class="group">
+<div class="seg" id="layout" aria-label="显示版本"></div>
+<p id="note"></p></div>
+<div class="group">
+<div class="title">输出方式</div>
+<div id="output" class="seg" aria-label="输出方式"></div>
+<div class="row">蓝牙通道<div id="profile" class="seg" aria-label="蓝牙通道"></div></div>
+<div class="row">蓝牙已连接<button class="switch" id="ble" aria-label="蓝牙已连接"></button></div>
+<div class="row">断开时保留配对<button class="switch" id="bonded" aria-label="断开时保留配对"></button></div>
+<div class="row">模拟右手电量 72%<button class="switch" id="rb" aria-label="模拟右手电量"></button></div>
+<div class="row">右手已连接<button class="switch" id="right" aria-label="右手已连接"></button></div>
+<div class="row"><label for="battery">电量</label><input id="battery" type="range" min="0" max="100" step="1"><output id="level" for="battery"></output></div>
+</div>
+<div class="group"><div class="title">键盘层</div><div id="layer" class="seg" aria-label="键盘层"></div></div>
+<div class="group"><div class="row">大写锁定 · Caps Lock<button class="switch" id="caps" aria-label="大写锁定"></button></div>
+<div id="mods"></div></div>
+</aside>
+</main>
+<footer><span>仅模拟画面内容。实际刷新速度、残影与对比度需在真机上确认。</span><span>PNG 原图　152 × 152 px</span></footer>
+</div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const bytes=Uint8Array.from(atob('__MODULE__'),c=>c.charCodeAt(0));
+const wasm=new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
+
+const canvas=$('panel'),ctx=canvas.getContext('2d'),W=wasm.side(),stride=wasm.stride();
+const initial={layout:0,output:0,profile:0,ble:true,bonded:true,rb:false,right:true,battery:86,layer:0,caps:false,mods:0,zoom:2,grid:false};
+let s={...initial};
+const groups={layout:['RMK · U3B','旧版对照'],output:['USB','蓝牙','蓝牙 + USB 供电'],profile:['1','2','3','4','5'],layer:['DEF','WIN','NUM','SYM','FUN','MOUSE'],zoom:['1×','2×','3×']};
+for(const [id,items] of Object.entries(groups)){
+  items.forEach((text,i)=>{let b=document.createElement('button');b.textContent=text;b.onclick=()=>{s[id]=i;if(id==='zoom'&&i===0)s.grid=false;draw()};$(id).appendChild(b)});
+}
+for(const id of ['ble','right','caps','bonded','rb']) $(id).onclick=()=>{s[id]=!s[id];draw()};
+for(const [glyph,name,mask] of [['⌃','Ctrl',1],['⌥','Option',4],['⌘','Cmd',8],['⇧','Shift',2]]){
+  let b=document.createElement('button');b.innerHTML='<b>'+glyph+'</b>'+name;b.dataset.mask=mask;b.onclick=()=>{s.mods^=mask;draw()};$('mods').appendChild(b);
+}
+$('battery').oninput=e=>{s.battery=Number(e.target.value);draw()};
+$('reset').onclick=()=>{s={...initial};draw()};
+$('gridBtn').onclick=()=>{s.grid=!s.grid;if(s.grid&&s.zoom===0)s.zoom=2;draw()};
+function fit(){
+ const available=Math.min($('work').clientWidth,$('work').clientHeight)-36;
+ const w=Math.min(W*(s.zoom+1),available);
+ canvas.style.width=canvas.style.height=w+'px';
+ $('screen').style.setProperty('--px',w/W+'px');
+ $('size').textContent='152 × 152 px'+(w<W*(s.zoom+1)?' · 已适配':'');
+}
+function setPressed(b,v){b.setAttribute('aria-pressed',String(!!v))}
+function draw(){
+ for(const k of Object.keys(groups))Array.from($(k).children).forEach((b,i)=>setPressed(b,s[k]===i));
+ for(const k of ['ble','right','caps','bonded','rb'])setPressed($(k),s[k]);
+ for(const b of $('mods').children)setPressed(b,s.mods&Number(b.dataset.mask));
+ setPressed($('gridBtn'),s.grid);$('screen').classList.toggle('grid',s.grid);
+ $('battery').value=s.battery;$('level').textContent=s.battery+'%';
+ $('note').textContent=s.layout?'旧版 RMK 的原始画面，供对比。':'与新版固件共用绘图代码。Codex 栏显示空闲状态，右手电量仅在有上报时显示。';
+ const flags=(s.output!==1?1:0)|(s.output===0?2:0)|(s.ble?36:s.bonded?32:0)|(s.caps?8:0)|(s.right?16:0)|(s.layout?128:0);
+ const ptr=wasm.render_frame(flags,s.profile,s.battery,s.layer,s.mods,s.rb?72:255);
+ const data=new Uint8Array(wasm.memory.buffer,ptr,W*stride);
+ const pixels=ctx.createImageData(W,W);
+ function dot(x,y,c){const i=4*(W*y+x);pixels.data[i]=pixels.data[i+1]=pixels.data[i+2]=c;pixels.data[i+3]=255}
+ const sample=(x,y)=>(data[y*stride+(x>>3)]&(128>>(x%8)))?255:0;
+ for(let y=0;y<W;y++)for(let x=0;x<W;x++)dot(x,y,sample(x,y));
+ ctx.putImageData(pixels,0,0);fit();
+}
+canvas.onpointermove=e=>{const r=canvas.getBoundingClientRect();$('coords').textContent='X '+Math.floor((e.clientX-r.left)*W/r.width)+'　Y '+Math.floor((e.clientY-r.top)*W/r.height)};
+canvas.onpointerleave=()=>$('coords').textContent='X —　Y —';
+$('export').onclick=()=>{const a=document.createElement('a');a.download='Sweep-Pro-'+(s.layout?'Legacy':'RMK-U3B')+'-'+groups.layer[s.layer]+'-'+s.battery+'.png';a.href=canvas.toDataURL('image/png');a.click()};
+window.addEventListener('resize',fit);
+draw();
+</script></html>

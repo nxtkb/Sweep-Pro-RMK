@@ -17,7 +17,15 @@ path = "src/right.rs"
 test = false
 bench = false
 
+[features]
+# Standard Sweep Pro display routing. The default build retains U3B.
+sweep-pro-classic = []
+
 [dependencies]
+nxtkb-gestures = { path = "nxtkb-gestures" }
+embedded-hal-async = "1.0"
+embedded-graphics = "=0.8.2"
+embassy-sync = "0.8"
 rmk = { git = "https://github.com/rmk-rs/rmk", rev = "6c44ea32eafb1774caa389846b1a4d64b6c32c87", default-features = false, features = ["storage", "nrf52840_ble", "split", "async_matrix", "watchdog", "usb_log", "use_1m_phy"] }
 cortex-m = "0.7.7"
 cortex-m-rt = "0.7.5"

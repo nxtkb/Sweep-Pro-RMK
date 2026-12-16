@@ -11,13 +11,15 @@ subs = 1
 [event.battery_adc]
 subs = 2
 
-[event.touch]
-channel_size = 16
-pubs = 1
+[event.keyboard]
+# One additional listener for lost touch releases on disconnect.
 subs = 1
 
 [event.pointing]
 channel_size = 32
 
 [event.peripheral_connected]
-subs = 1
+subs = 2
+
+[event.peripheral_battery]
+subs = 2

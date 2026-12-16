@@ -2,6 +2,7 @@
 #![no_main]
 
 mod gesture;
+mod gesture_map;
 mod radio;
 
 use embassy_executor::Spawner;
@@ -11,27 +12,23 @@ use embassy_nrf::peripherals::{
 };
 use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_nrf::{bind_interrupts, gpio, rng, twim, usb};
-use embassy_time::{Instant, Timer};
-use gesture::{Gestures, Point};
+use embassy_time::Timer;
+
 use nrf_mpsl::Flash;
 use nrf_sdc::{self as sdc, mpsl};
 use panic_halt as _;
 use rmk::ble::{SDC_PACKET_SIZE, SDC_RX_BUFFERS, SDC_TX_BUFFERS};
 use rmk::config::{DeviceConfig, build_serial_number};
-use rmk::core_traits::Runnable;
+
 use rmk::debounce::default_debouncer::DefaultDebouncer;
-use rmk::event::{
-    Axis, AxisEvent, AxisValType, EventSubscriber, KeyboardEvent, KeyboardEventSource,
-    PointingEvent, SubscribableEvent, TouchEvent, TouchPos, publish_event, publish_event_async,
-};
 use rmk::futures::future::join3;
-use rmk::input_device::iqs5xx::{Iqs5xx, Iqs5xxMode};
+
 use rmk::input_device::rotary_encoder::{ResolutionPhase, RotaryEncoder};
 use rmk::matrix::Matrix;
 use rmk::run_all;
 use rmk::split::peripheral::run_rmk_split_peripheral;
 use rmk::storage::new_storage_without_keymap;
-use rmk::types::action::TouchGesture;
+
 use rmk::usb::run_peripheral_usb;
 use rmk::watchdog::Nrf52Watchdog;
 
@@ -48,84 +45,6 @@ bind_interrupts!(struct Irqs {
     TIMER0 => mpsl::HighPrioInterruptHandler;
     RTC0 => mpsl::HighPrioInterruptHandler;
 });
-
-struct TouchProcessor;
-
-impl Runnable for TouchProcessor {
-    async fn run(&mut self) -> ! {
-        let mut input = TouchEvent::subscriber();
-        let mut gestures = Gestures::default();
-        let mut logged_range = None;
-        loop {
-            let sample = input.next_event().await;
-            if sample.max.0 == 0 || sample.max.1 == 0 {
-                gestures = Gestures::default();
-                continue;
-            }
-            if Some(sample.max) != logged_range {
-                log::info!(
-                    "TPS READY raw_x={} raw_y={} mode=RawTouch",
-                    sample.max.0,
-                    sample.max.1
-                );
-                gestures = Gestures::default();
-                logged_range = Some(sample.max);
-            }
-            let frame = sample
-                .contacts
-                .map(|p| p.map(|p| gesture::orient(Point(p.x, p.y), sample.max)));
-            match gestures.update(Instant::now().as_millis(), frame) {
-                Some(gesture::Output::Move(x, y)) => {
-                    let axis = |axis, value| AxisEvent {
-                        typ: AxisValType::Rel,
-                        axis,
-                        value,
-                    };
-                    publish_event(PointingEvent {
-                        device_id: 0,
-                        axes: [axis(Axis::X, x), axis(Axis::Y, y), axis(Axis::Z, 0)],
-                    });
-                }
-                Some(gesture::Output::Tap(n)) => {
-                    let gesture = if n == 1 {
-                        TouchGesture::Tap
-                    } else {
-                        TouchGesture::TwoFingerTap
-                    };
-                    let source = KeyboardEventSource::Touch(TouchPos { id: 0, gesture });
-                    log::info!("TAP fingers={} over split", n);
-                    publish_event_async(KeyboardEvent {
-                        pressed: true,
-                        source,
-                    })
-                    .await;
-                    Timer::after_millis(12).await;
-                    publish_event_async(KeyboardEvent {
-                        pressed: false,
-                        source,
-                    })
-                    .await;
-                }
-                Some(gesture::Output::Pinch {
-                    opening,
-                    before,
-                    after,
-                }) => {
-                    log::info!(
-                        "3F {} spread_sq={} -> {}",
-                        if opening { "OPEN" } else { "CLOSE" },
-                        before,
-                        after
-                    );
-                }
-                Some(gesture::Output::NoPinch(n)) => {
-                    log::info!("TOUCH END max_fingers={} no pinch", n)
-                }
-                None => {}
-            }
-        }
-    }
-}
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
@@ -183,8 +102,7 @@ async fn main(spawner: Spawner) {
     let mut tx_ram = [0; 32];
     let i2c = twim::Twim::new(p.TWISPI0, p.P0_22, p.P0_24, Irqs, &mut tx_ram, i2c_config);
     let ready = Input::new_async(p.P0_17, Irqs, Pull::None);
-    let mut pad = Iqs5xx::new(0, i2c, Some(ready)).with_mode(Iqs5xxMode::RawTouch);
-    let mut touch = TouchProcessor;
+    let mut pad = gesture::Pad { bus: i2c, ready };
     let mut watchdog = Nrf52Watchdog::default_runner(p.WDT);
     let driver = usb::Driver::new(p.USBD, Irqs, HardwareVbusDetect::new(Irqs));
     let usb_config = DeviceConfig {
@@ -196,7 +114,7 @@ async fn main(spawner: Spawner) {
         ..DeviceConfig::default()
     };
     join3(
-        run_all!(storage, matrix, encoder, touch, pad, watchdog),
+        run_all!(storage, matrix, encoder, pad, watchdog),
         run_rmk_split_peripheral(0, controller, radio::address(0x72)),
         run_peripheral_usb(driver, usb_config),
     )

@@ -1,20 +1,24 @@
 use core::fmt::Write;
 
 use embassy_futures::select::{Either4, select4};
-use embassy_time::{Duration, Ticker, Timer};
+use embassy_time::{Duration, Timer};
 use rmk::channel::{BLE_REPORT_CHANNEL, USB_REPORT_CHANNEL};
 use rmk::core_traits::Runnable;
 use rmk::event::{
     ActionEvent, BatteryAdcEvent, ConnectionStatusChangeEvent, EventSubscriber, LayerChangeEvent,
-    LedIndicatorEvent, ModifierEvent, PeripheralConnectedEvent, SubscribableEvent,
+    LedIndicatorEvent, ModifierEvent, PeripheralBatteryEvent, PeripheralConnectedEvent,
+    SubscribableEvent,
 };
 use rmk::hid::{KeyboardReport, Report};
 use rmk::types::action::Action;
+use rmk::types::battery::{BatteryStatus, ChargeState};
 use rmk::types::ble::BleState;
 use rmk::types::connection::{ConnectionStatus, ConnectionType, UsbState};
 
 use crate::epd::Epd;
 use crate::render::{FRAME_SIZE, Frame, VisualState};
+
+const PARTIAL_LIMIT: u8 = 40;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct State {
@@ -24,6 +28,8 @@ struct State {
     caps: bool,
     mods: u8,
     right_connected: bool,
+    right_battery: Option<u8>,
+    right_charging: bool,
 }
 
 impl State {
@@ -36,6 +42,9 @@ impl State {
                 .unwrap_or(self.connection.preferred)
                 == ConnectionType::Usb,
             ble_connected: self.connection.selected_profile().state == BleState::Connected,
+            ble_bonded: self.connection.selected_profile().bonded,
+            right_battery: self.right_battery,
+            right_charging: self.right_charging,
             ble_profile: self.connection.selected,
             battery: self.battery,
             layer: self.layer,
@@ -46,9 +55,9 @@ impl State {
     }
 }
 
-fn screen_battery(raw: u16) -> u8 {
+fn screen_battery(input_mv: u16) -> u8 {
     // Preserve the ZMK VDDH/5 curve on the screen. RMK still reports its own BLE level.
-    let millivolts = u32::from(raw) * 3600 / 4096 * 5;
+    let millivolts = u32::from(input_mv) * 5;
     match millivolts {
         0..=3450 => 0,
         4200.. => 100,
@@ -70,84 +79,119 @@ impl Screen {
     }
 }
 
+// Hold only the latest state. Collect events even while the panel is busy.
+static NEXT: embassy_sync::signal::Signal<rmk::RawMutex, VisualState> =
+    embassy_sync::signal::Signal::new();
+
 impl Runnable for Screen {
     async fn run(&mut self) -> ! {
-        let mut layers = LayerChangeEvent::subscriber();
-        let mut connection = ConnectionStatusChangeEvent::subscriber();
-        let mut battery = BatteryAdcEvent::subscriber();
-        let mut leds = LedIndicatorEvent::subscriber();
-        let mut modifiers = ModifierEvent::subscriber();
-        let mut actions = ActionEvent::subscriber();
-        let mut right_link = PeripheralConnectedEvent::subscriber();
-        let mut state = State::default();
-        let mut previous = None;
-        let mut partial_count = 0_u8;
-        let mut tick = Ticker::every(Duration::from_millis(250));
+        embassy_futures::join::join(events(), self.worker()).await;
+        unreachable!()
+    }
+}
 
+impl Screen {
+    async fn worker(&mut self) -> ! {
+        Timer::after_millis(500).await;
+        let mut previous = None;
+        let mut partial_count = 0u8;
         loop {
-            let display_events = select4(
-                layers.next_event(),
-                connection.next_event(),
-                battery.next_event(),
-                leds.next_event(),
-            );
-            let input_events = select4(
-                modifiers.next_event(),
-                actions.next_event(),
-                tick.next(),
-                right_link.next_event(),
-            );
-            match embassy_futures::select::select(display_events, input_events).await {
-                embassy_futures::select::Either::First(event) => match event {
-                    Either4::First(event) => state.layer = event.0,
-                    Either4::Second(event) => state.connection = event.0,
-                    Either4::Third(event) => state.battery = Some(screen_battery(event.0)),
-                    Either4::Fourth(event) => state.caps = event.0.caps_lock(),
-                },
-                embassy_futures::select::Either::Second(event) => match event {
-                    Either4::First(event) => state.mods = event.modifier.into_bits(),
-                    Either4::Second(event)
-                        if event.keyboard_event.pressed
-                            && event.action == Action::User(crate::keymap::REPORT_ID) =>
-                    {
-                        report_status(&state).await;
+            let mut state = NEXT.wait().await;
+            Timer::after_millis(100).await;
+            state = NEXT.try_take().unwrap_or(state);
+            if Some(state) == previous {
+                continue;
+            }
+            for attempt in 0..3 {
+                if let Some(latest) = NEXT.try_take() {
+                    state = latest;
+                }
+                let partial = previous.is_some() && partial_count < PARTIAL_LIMIT;
+                match self.epd.show(&mut self.frame, state, partial).await {
+                    Ok(()) => {
+                        previous = Some(state);
+                        partial_count = if partial { partial_count + 1 } else { 0 };
+                        break;
                     }
-                    Either4::Fourth(event) if event.id == 0 => {
-                        state.right_connected = event.connected;
-                        log::info!(
-                            "SWEEP RIGHT link={}",
-                            if event.connected { "up" } else { "down" }
-                        );
-                    }
-                    Either4::Third(_) if previous.as_ref() != Some(&state) => {
-                        self.frame.render(state.visual());
-                        let partial = previous.is_some() && partial_count < 24;
-                        let result = if previous.is_none() {
-                            self.epd.reset().await
-                        } else {
-                            Ok(())
-                        };
-                        let result = match result {
-                            Ok(()) => self.epd.show(&self.frame.0, partial).await,
-                            Err(error) => Err(error),
-                        };
-                        match result {
-                            Ok(()) => {
-                                previous = Some(state.clone());
-                                partial_count = if partial { partial_count + 1 } else { 0 };
-                                log::info!("SSD1680 updated");
-                            }
-                            Err(error) => {
-                                previous = None;
-                                log::warn!("SSD1680 refresh failed: {:?}", error);
-                                Timer::after_secs(3).await;
-                                tick.reset();
-                            }
+                    Err(error) => {
+                        previous = None;
+                        log::warn!("U3B refresh attempt {} failed: {:?}", attempt + 1, error);
+                        if attempt < 2 {
+                            Timer::after_secs(2).await;
                         }
                     }
-                    _ => {}
-                },
+                }
             }
+        }
+    }
+}
+async fn events() -> ! {
+    let mut layers = LayerChangeEvent::subscriber();
+    let mut connection = ConnectionStatusChangeEvent::subscriber();
+    let mut battery = BatteryAdcEvent::subscriber();
+    let mut leds = LedIndicatorEvent::subscriber();
+    let mut modifiers = ModifierEvent::subscriber();
+    let mut actions = ActionEvent::subscriber();
+    let mut right_link = PeripheralConnectedEvent::subscriber();
+    let mut state = State::default();
+    let mut right_battery = PeripheralBatteryEvent::subscriber();
+    let mut sent = state.visual();
+    NEXT.signal(sent);
+    loop {
+        let display_events = select4(
+            layers.next_event(),
+            connection.next_event(),
+            battery.next_event(),
+            leds.next_event(),
+        );
+        let input_events = select4(
+            modifiers.next_event(),
+            actions.next_event(),
+            right_battery.next_event(),
+            right_link.next_event(),
+        );
+        match embassy_futures::select::select(display_events, input_events).await {
+            embassy_futures::select::Either::First(event) => match event {
+                Either4::First(event) => state.layer = event.0,
+                Either4::Second(event) => state.connection = event.0,
+                Either4::Third(event) => state.battery = Some(screen_battery(event.0)),
+                Either4::Fourth(event) => state.caps = event.0.caps_lock(),
+            },
+            embassy_futures::select::Either::Second(event) => match event {
+                Either4::First(event) => state.mods = event.modifier.into_bits(),
+                Either4::Second(event)
+                    if event.keyboard_event.pressed
+                        && event.action == Action::User(crate::keymap::REPORT_ID) =>
+                {
+                    report_status(&state).await;
+                }
+                Either4::Fourth(event) if event.id == 0 => {
+                    state.right_connected = event.connected;
+                    if !event.connected {
+                        state.right_battery = None;
+                        state.right_charging = false;
+                    }
+                    log::info!(
+                        "SWEEP RIGHT link={}",
+                        if event.connected { "up" } else { "down" }
+                    );
+                }
+                Either4::Third(event) if event.id == 0 => {
+                    (state.right_battery, state.right_charging) = match event.state.0 {
+                        BatteryStatus::Available {
+                            charge_state,
+                            level,
+                        } => (level, charge_state == ChargeState::Charging),
+                        BatteryStatus::Unavailable => (None, false),
+                    };
+                }
+                _ => {}
+            },
+        }
+        let next = state.visual();
+        if next != sent {
+            NEXT.signal(next);
+            sent = next;
         }
     }
 }

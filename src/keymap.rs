@@ -161,10 +161,34 @@ pub const ENCODERS: [[EncoderAction; 2]; LAYERS] = [[
     rmk::encoder!(key(H::AudioVolDown), key(H::AudioVolUp)),
     rmk::encoder!(key(H::BrightnessDown), key(H::BrightnessUp)),
 ]; LAYERS];
-pub const TOUCH: [[TouchAction; 1]; LAYERS] = [[TouchAction::new()
-    .with(TouchGesture::Tap, key(H::MouseBtn1))
-    .with(TouchGesture::TwoFingerTap, key(H::MouseBtn2))];
-    LAYERS];
+const fn gesture_key(a: nxtkb_gestures::Action) -> KeyAction {
+    use nxtkb_gestures::Action as G;
+    let code = match a {
+        G::Left => return key(H::MouseBtn1),
+        G::Right => return key(H::MouseBtn2),
+        G::Close => return key(H::F18),
+        G::Edge => return key(H::F19),
+        G::Up => H::Up,
+        G::Down => H::Down,
+        G::SwipeLeft => H::Right,
+        G::SwipeRight => H::Left,
+        G::Lookup => H::D,
+    };
+    KeyAction::Single(Action::KeyWithModifier(
+        code,
+        ModifierCombination::new_from(false, matches!(a, G::Lookup), false, false, true),
+    ))
+}
+
+const fn touch_bank(i: usize) -> TouchAction {
+    let [a, b, c] = crate::gesture_map::BANKS[i];
+    TouchAction::new()
+        .with(TouchGesture::Tap, gesture_key(a))
+        .with(TouchGesture::TwoFingerTap, gesture_key(b))
+        .with(TouchGesture::ThreeFingerTap, gesture_key(c))
+}
+pub const TOUCH: [[TouchAction; 3]; LAYERS] =
+    [[touch_bank(0), touch_bank(1), touch_bank(2)]; LAYERS];
 
 pub fn behavior() -> BehaviorConfig {
     let mut cfg = BehaviorConfig {

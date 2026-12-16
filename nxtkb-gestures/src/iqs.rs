@@ -1,0 +1,95 @@
+//! IQS5xx-B000, sections 5, 6 and 8.10. One coherent snapshot, starting
+//! at 0x000c. Coordinates and relative motion already include SWITCH_XY.
+use crate::{Frame, HEIGHT, Point, WIDTH};
+pub const PACKET: usize = 10 + 7 * 5;
+pub const SETTINGS: &[&[u8]] = &[
+    &[0x05, 0x8a, 30],                // I²C timeout
+    &[0x05, 0x7a, 0, 9, 0, 9, 0, 25], // active, idle touch, idle intervals (ms)
+    &[0x06, 0x69, 4],                 // switch XY, no flips
+    &[0x06, 0x32, 0x0b],              // IIR, MAV, ALP
+    &[0x06, 0x37, 5],
+    &[0x06, 0x72, 5],
+    &[0x06, 0xb7, 3, 3], // tap + hold, two-tap + scroll. Leave zoom and swipes off.
+    &[0x06, 0xbd, 0, 250], // additional hold time, after native tap time
+    &[0x04, 0x31, 0x80], // ACK_RESET
+    &[0x05, 0x8e, 0x64, 0x0f], // setup complete, watchdog, re-ATI and RDY events
+];
+#[derive(Debug, Clone, Copy)]
+pub struct Sensor {
+    pub width: i32,
+    pub height: i32,
+    rest: Point,
+    previous_count: u8,
+}
+fn word(p: &[u8]) -> u16 {
+    u16::from_be_bytes([p[0], p[1]])
+}
+impl Sensor {
+    pub fn detect(id: [u8; 4], resolution: [u8; 4]) -> Option<Self> {
+        let default = match id {
+            [0, 40, 0, 15] => (3072, 2048),
+            [0, 58, 0, 15] => (2048, 1792),
+            _ => return None,
+        };
+        let (x, y) = (word(&resolution), word(&resolution[2..]));
+        let (x, y) = if (256..=8192).contains(&x) && (256..=8192).contains(&y) {
+            (x, y)
+        } else {
+            default
+        };
+        Some(Self {
+            width: y.into(),
+            height: x.into(),
+            rest: Point::default(),
+            previous_count: 0,
+        })
+    }
+    pub fn decode(&mut self, data: &[u8; PACKET]) -> Frame {
+        let mut f = Frame {
+            invalid: data[3] & 0xf8 != 0 || data[4] & 6 != 0,
+            tap: data[1] & 1 != 0,
+            hold: data[1] & 2 != 0,
+            two_tap: data[2] & 1 != 0,
+            scroll: data[2] & 2 != 0,
+            ..Frame::default()
+        };
+        if self.previous_count != data[5] || data[5] == 0 {
+            self.rest = Point::default()
+        }
+        self.previous_count = data[5];
+        // On lift the IC can retain the tap coordinates in the first slot.
+        if data[5] == 0 {
+            return f;
+        }
+        if f.scroll || data[4] & 1 != 0 {
+            let x = i32::from(word(&data[6..]) as i16);
+            let y = i32::from(word(&data[8..]) as i16);
+            let dx = x * WIDTH + self.rest.0;
+            let dy = y * HEIGHT + self.rest.1;
+            f.relative = Point(dx / self.width, dy / self.height);
+            self.rest = Point(dx % self.width, dy % self.height);
+            if x.abs() > self.width || y.abs() > self.height {
+                f.invalid = true
+            }
+        }
+        for (p, slot) in data[10..].chunks_exact(7).zip(&mut f.slots) {
+            if word(&p[4..]) == 0 {
+                continue;
+            }
+            let x = i32::from(word(p));
+            let y = i32::from(word(&p[2..]));
+            if x > self.width || y > self.height {
+                f.invalid = true;
+                continue;
+            }
+            *slot = Some(Point(x * WIDTH / self.width, y * HEIGHT / self.height));
+        }
+        if f.slots.iter().flatten().count() != usize::from(data[5]) {
+            f.invalid = true
+        }
+        if f.invalid {
+            self.rest = Point::default()
+        }
+        f
+    }
+}

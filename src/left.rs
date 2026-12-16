@@ -2,18 +2,19 @@
 #![no_main]
 
 mod epd;
+mod gesture_guard;
+mod gesture_map;
 mod keymap;
 mod radio;
 mod render;
 mod screen;
-mod screen_assets;
 
 use embassy_executor::Spawner;
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pull};
 use embassy_nrf::interrupt::{self, InterruptExt};
-use embassy_nrf::peripherals::{P0_09, P0_10, P0_11, P1_00, P1_06, P1_11, RNG, TWISPI0, USBD};
+use embassy_nrf::peripherals::{P0_09, P0_10, P0_11, P1_00, P1_06, P1_11, RNG, USBD};
 use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
-use embassy_nrf::{bind_interrupts, gpio, rng, saadc, spim, usb};
+use embassy_nrf::{bind_interrupts, gpio, rng, saadc, usb};
 use embassy_time::Duration;
 use nrf_mpsl::Flash;
 use nrf_sdc::{self as sdc, mpsl};
@@ -21,7 +22,7 @@ use panic_halt as _;
 use rmk::ble::{BleTransport, NUM_HOST_LINKS, SDC_PACKET_SIZE, SDC_RX_BUFFERS, SDC_TX_BUFFERS};
 use rmk::config::{DeviceConfig, PositionalConfig, RmkConfig};
 use rmk::debounce::default_debouncer::DefaultDebouncer;
-use rmk::event::{CursorConfig, PointingMode};
+use rmk::event::{CursorConfig, PointingMode, ScrollAxis, ScrollConfig};
 use rmk::input_device::adc::{AnalogEventType, NrfAdc};
 use rmk::input_device::battery::BatteryProcessor;
 use rmk::input_device::pointing::{PointingProcessor, PointingProcessorConfig};
@@ -44,7 +45,6 @@ bind_interrupts!(struct Irqs {
     USBD => usb::InterruptHandler<USBD>;
     SAADC => saadc::InterruptHandler;
     RNG => rng::InterruptHandler<RNG>;
-    TWISPI0 => spim::InterruptHandler<TWISPI0>;
     EGU0_SWI0 => mpsl::LowPrioInterruptHandler;
     CLOCK_POWER => mpsl::ClockInterruptHandler, usb::vbus_detect::InterruptHandler;
     RADIO => mpsl::HighPrioInterruptHandler;
@@ -120,14 +120,20 @@ async fn main(spawner: Spawner) {
     );
     let mut battery_processor = BatteryProcessor::new(1, 5);
 
-    let mut spi_config = spim::Config::default();
-    spi_config.frequency = spim::Frequency::M4;
+    // Standard Sweep Pro matches ZMK sweep_left_display_hw.overlay.
+    #[cfg(feature = "sweep-pro-classic")]
+    let (cs, dc) = (p.P0_17, p.P0_20);
+    #[cfg(not(feature = "sweep-pro-classic"))]
+    let (cs, dc) = (p.P0_20, p.P0_17);
+
     let mut screen = screen::Screen::new(epd::Epd::new(
-        spim::Spim::new_txonly(p.TWISPI0, p.P0_24, p.P0_22, Irqs, spi_config),
-        Output::new(p.P0_17, Level::High, OutputDrive::Standard),
-        Output::new(p.P0_20, Level::Low, OutputDrive::Standard),
-        Output::new(p.P1_04, Level::High, OutputDrive::Standard),
-        Input::new(p.P0_06, Pull::None),
+        Output::new(p.P0_13, Level::High, OutputDrive::Standard), // peripheral power
+        Output::new(p.P0_24, Level::Low, OutputDrive::Standard),  // CLK
+        Output::new(p.P0_22, Level::Low, OutputDrive::Standard),  // DIN
+        Output::new(cs, Level::High, OutputDrive::Standard),      // CS
+        Output::new(dc, Level::High, OutputDrive::Standard),      // DC
+        Output::new(p.P1_04, Level::High, OutputDrive::Standard), // RST
+        Input::new(p.P0_06, Pull::Down),
     ));
 
     let config = RmkConfig {
@@ -154,18 +160,24 @@ async fn main(spawner: Spawner) {
     )
     .await;
     let mut keyboard = Keyboard::new(&keymap);
+    let mut guard = gesture_guard::GestureGuard;
+    let unit = ScrollAxis {
+        divisor: 1,
+        ..Default::default()
+    };
     let mut pointing = PointingProcessor::new(
         &keymap,
         PointingProcessorConfig {
             device_id: 0,
+            device_scroll: ScrollConfig {
+                pan: unit,
+                wheel: unit,
+            },
             ..Default::default()
         },
     );
-    pointing.set_pointing_mode(PointingMode::Cursor(CursorConfig {
-        divisor_x: 2,
-        divisor_y: 2,
-        ..Default::default()
-    }));
+    // The right half applies cursor gain only to ordinary movement.
+    pointing.set_pointing_mode(PointingMode::Cursor(CursorConfig::default()));
     let mut usb = UsbTransport::new(driver, config.device_config.clone());
     let mut ble = BleTransport::new(
         controller,
@@ -190,6 +202,7 @@ async fn main(spawner: Spawner) {
         ble,
         keyboard,
         pointing,
+        guard,
         watchdog
     )
     .await;
