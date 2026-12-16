@@ -22,11 +22,14 @@ bench = false
 sweep-pro-classic = []
 
 [dependencies]
+embassy-usb = "0.6"
+embassy-embedded-hal = "0.6"
+embedded-storage-async = "0.4"
 nxtkb-gestures = { path = "nxtkb-gestures" }
 embedded-hal-async = "1.0"
 embedded-graphics = "=0.8.2"
 embassy-sync = "0.8"
-rmk = { git = "https://github.com/rmk-rs/rmk", rev = "6c44ea32eafb1774caa389846b1a4d64b6c32c87", default-features = false, features = ["storage", "nrf52840_ble", "split", "async_matrix", "watchdog", "usb_log", "use_1m_phy"] }
+rmk = { path = "vendor/rmk", default-features = false, features = ["storage", "nrf52840_ble", "split", "async_matrix", "watchdog", "rynk", "use_1m_phy"] }
 cortex-m = "0.7.7"
 cortex-m-rt = "0.7.5"
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }

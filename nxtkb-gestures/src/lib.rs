@@ -54,6 +54,7 @@ pub enum Output {
     DragStart(i16, i16),
     Release,
     Open,
+    Shortcut(u8),
 }
 /// Observe two-contact frames here for future companion features. No BLE
 /// bridge or alternate zoom key bindings are enabled in the split build.
@@ -73,10 +74,11 @@ enum Edge {
     Bypass,
 }
 impl Edge {
-    fn consume(&mut self, now: u64, [a, b]: [Point; 2]) -> bool {
+    fn consume(&mut self, now: u64, [a, b]: [Point; 2], width: i32) -> bool {
         match *self {
             Edge::Idle
-                if a.0.max(b.0) >= WIDTH - WIDTH / 8 && (a.0 + b.0) / 2 >= WIDTH - WIDTH / 5 =>
+                if a.0.max(b.0) >= WIDTH - WIDTH * width / 100
+                    && (a.0 + b.0) / 2 >= WIDTH - WIDTH * (width + 8) / 100 =>
             {
                 *self = Self::Watch(now, [a, b]);
                 true
@@ -111,12 +113,19 @@ pub struct Gestures {
     started: u64,
     peak: usize,
     blocked: bool,
+    recover: bool,
+    clean: u8,
+    motion_only: bool,
     last: Slots,
     arm: Option<(u64, Point)>,
     drag_origin: Option<Point>,
     dragging: bool,
     edge: Edge,
     scrolling: bool,
+    axis: Option<bool>,
+    locked: bool,
+    separation: Option<i32>,
+    zoomed: bool,
     scroll_rest: Point,
     cursor_rest: Point,
     triple: Triple,
@@ -131,7 +140,18 @@ fn divided(rest: &mut Point, d: Point, div: i32, make: fn(i16, i16) -> Output) -
 }
 
 impl Gestures {
-    /// Reset, bus failure or palm. Quarantine until a clean lift, never click.
+    // Previously established one-finger motion can resume sooner.
+    // Other cancellations require a longer sequence of clean moving samples.
+    fn glitch(&mut self) -> Option<Output> {
+        let recover = self.recover || (self.peak == 1 && !self.dragging && !self.locked);
+        let out = self.cancel();
+        self.recover = recover;
+        out
+    }
+    pub fn suppressed(&self) -> bool {
+        self.blocked
+    }
+    /// Never emit a click after a cancellation until a clean lift.
     pub fn cancel(&mut self) -> Option<Output> {
         let release = self.dragging;
         *self = Self {
@@ -153,14 +173,65 @@ impl Gestures {
     }
 
     pub fn update(&mut self, now: u64, f: Frame) -> Option<Output> {
-        if f.invalid {
+        self.tuned(
+            now,
+            f,
+            &[117, 0, 50, 50, 50, 50, 2, 0, 40, 220, 0, 12, 60, 0, 50, 1],
+        )
+    }
+    pub fn tuned(&mut self, now: u64, mut f: Frame, c: &[u8; 16]) -> Option<Output> {
+        let flags = c[0];
+        let time = u16::from_le_bytes([c[9], c[10]]) as u64;
+        let limit = 4 + c[5] as i32 * 2 / 5;
+        let drag = flags & 4 != 0;
+        let lock = drag && flags & 8 != 0;
+        if flags & 1 == 0 || (self.locked && !lock) || (self.dragging && !drag) {
             return self.cancel();
+        }
+        if f.invalid {
+            return if f.slots.iter().flatten().count() <= 1 {
+                self.glitch()
+            } else {
+                self.cancel()
+            };
+        }
+        for _ in 0..c[7] {
+            f.relative = Point(-f.relative.1, f.relative.0);
+            for p in f.slots.iter_mut().flatten() {
+                *p = Point(WIDTH - p.1 * WIDTH / HEIGHT, p.0 * HEIGHT / WIDTH)
+            }
         }
         let mut points = f.slots.iter().flatten().copied();
         let n = points.clone().count();
         if self.blocked {
             if n == 0 {
                 *self = Self::default()
+            } else if n > 1 {
+                self.recover = false;
+                self.clean = 0;
+                self.last = Slots::default();
+            } else {
+                let stable =
+                    self.last.iter().zip(f.slots).any(
+                        |(p, q)| matches!((p,q),(Some(a),Some(b)) if a.delta(b).travel()<=240),
+                    );
+                self.clean = if !self.recover && f.relative.travel() == 0 {
+                    0
+                } else if stable {
+                    self.clean + 1
+                } else {
+                    1
+                };
+                self.last = f.slots;
+                if self.clean >= if self.recover { 3 } else { 9 } {
+                    *self = Self {
+                        motion_only: true,
+                        peak: 1,
+                        last: f.slots,
+                        started: now,
+                        ..Self::default()
+                    };
+                }
             }
             return None;
         }
@@ -169,18 +240,26 @@ impl Gestures {
                 return None;
             }
             let last = self.last.iter().flatten().next().copied();
+            let tap = !self.motion_only && now - self.started <= time && self.travel <= limit;
+            if self.dragging && lock && !(self.locked && tap) {
+                *self = Self {
+                    locked: true,
+                    dragging: true,
+                    ..Self::default()
+                };
+                return None;
+            }
             let result = if self.dragging {
                 Some(Output::Release)
             } else if self.peak == 3 {
-                self.triple
-                    .finish(now - self.started <= 220 && self.travel <= 24)
+                self.triple.finish(tap)
             } else if matches!(self.edge, Edge::Armed) {
                 Some(Output::Click(Action::Edge))
-            } else if self.scrolling {
+            } else if self.scrolling || self.zoomed {
                 None
-            } else if self.peak == 2 && f.two_tap {
+            } else if self.peak == 2 && tap && (f.two_tap || time > 250 || c[5] > 50) {
                 Some(Output::Click(Action::Right))
-            } else if self.peak == 1 && f.tap {
+            } else if self.peak == 1 && tap && (f.tap || time > 250 || c[5] > 50) {
                 Some(Output::Click(Action::Left))
             } else {
                 None
@@ -191,7 +270,8 @@ impl Gestures {
             }
             return result;
         }
-        if n > 3
+        if (self.motion_only && n > 1)
+            || n > 3
             || (self.dragging && n > 1)
             || ((self.scrolling || matches!(self.edge, Edge::Armed)) && n > 2)
         {
@@ -213,7 +293,7 @@ impl Gestures {
             self.travel = self.travel.saturating_add(max_travel);
         }
         if self.peak == 3 {
-            return self.triple.track(now, f.slots, n);
+            return self.triple.track(now, f.slots, n, c[8] as i32);
         }
         let a = points.next()?;
         if n == 2 {
@@ -227,16 +307,43 @@ impl Gestures {
                 return self.cancel();
             }
             self.drag_origin = None;
-            if self.edge.consume(now, [a, points.next()?]) {
+            let b = points.next()?;
+            if self.edge.consume(now, [a, b], c[11] as i32) {
                 return None;
             }
-            if !f.scroll {
+            if c[1] & 2 != 0 && !self.scrolling {
+                let span = a.delta(b).travel();
+                let delta = span - *self.separation.get_or_insert(span);
+                if delta.abs() >= 160 {
+                    self.zoomed = true;
+                    self.separation = Some(span);
+                    return Some(Output::Shortcut(if delta > 0 { 11 } else { 12 }));
+                }
+                if self.zoomed || delta.abs() > 45 {
+                    return None;
+                }
+            }
+            if !f.scroll || flags & 32 == 0 {
                 self.scroll_rest = Point::default();
                 return None;
             }
             self.scrolling = true;
             // H is positive to the right. RMK negates V once on the left.
-            return divided(&mut self.scroll_rest, f.relative, 32, Output::Scroll);
+            let Point(mut x, mut y) = f.relative;
+            if flags & 128 != 0 && (x != 0 || y != 0) {
+                if *self.axis.get_or_insert(y.abs() >= x.abs()) {
+                    x = 0
+                } else {
+                    y = 0
+                }
+            }
+            let sign = if flags & 64 != 0 { 1 } else { -1 };
+            return divided(
+                &mut self.scroll_rest,
+                Point(x * sign * c[4] as i32, y * sign * c[3] as i32),
+                1600,
+                Output::Scroll,
+            );
         }
         if self.peak == 2 {
             if !matches!(self.edge, Edge::Armed) {
@@ -246,6 +353,7 @@ impl Gestures {
             return None;
         }
         if first
+            && drag
             && let Some((ms, p)) = self.arm.take()
             && now - ms <= 240
             && a.delta(p).travel() <= 240
@@ -254,28 +362,56 @@ impl Gestures {
         }
         let slot = f.slots.iter().position(Option::is_some)?;
         if !first && last[slot].is_none() {
-            return self.cancel();
+            return self.glitch();
         }
+        // At 50% and no acceleration one sensor count is one HID count.
+        let gain = 2
+            * c[2] as i32
+            * (if flags & 2 != 0 {
+                100 + f.relative.travel().min(100)
+            } else {
+                100
+            });
         if self.dragging {
-            let d = a.delta(last[slot]?);
-            return (d.travel() != 0).then_some(Output::Move(d.0 as i16, d.1 as i16));
+            let d = f.relative;
+            return divided(
+                &mut self.cursor_rest,
+                Point(d.0 * gain, d.1 * gain),
+                10000,
+                Output::Move,
+            );
         }
-        if f.hold {
+        if drag && f.hold && !self.motion_only {
             self.dragging = true;
             return Some(Output::DragStart(0, 0));
         }
         if let Some(p) = self.drag_origin {
             let d = a.delta(p);
-            if d.travel() < 32 {
+            if d.travel() < 16 {
                 return None;
             }
             self.dragging = true;
-            return Some(Output::DragStart(d.0 as i16, d.1 as i16));
+            // Do not replay the whole drag recognition distance.
+            let step = f.relative;
+            return Some(
+                divided(
+                    &mut self.cursor_rest,
+                    Point(step.0 * gain, step.1 * gain),
+                    10000,
+                    Output::DragStart,
+                )
+                .unwrap_or(Output::DragStart(0, 0)),
+            );
         }
         if first {
             return None;
         }
-        divided(&mut self.cursor_rest, f.relative, 2, Output::Move)
+        divided(
+            &mut self.cursor_rest,
+            Point(f.relative.0 * gain, f.relative.1 * gain),
+            10000,
+            Output::Move,
+        )
     }
 }
 

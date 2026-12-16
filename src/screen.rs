@@ -93,34 +93,40 @@ impl Runnable for Screen {
 impl Screen {
     async fn worker(&mut self) -> ! {
         Timer::after_millis(500).await;
-        let mut previous = None;
+        let mut valid = false;
+        let mut state = NEXT.wait().await;
+        let mut next = Frame([255; FRAME_SIZE]);
         let mut partial_count = 0u8;
         loop {
-            let mut state = NEXT.wait().await;
             Timer::after_millis(100).await;
             state = NEXT.try_take().unwrap_or(state);
-            if Some(state) == previous {
-                continue;
-            }
             for attempt in 0..3 {
                 if let Some(latest) = NEXT.try_take() {
                     state = latest;
                 }
-                let partial = previous.is_some() && partial_count < PARTIAL_LIMIT;
-                match self.epd.show(&mut self.frame, state, partial).await {
+                crate::ink::draw(&mut next, state);
+                if valid && self.frame.0 == next.0 {
+                    break;
+                }
+                let partial = valid && partial_count < PARTIAL_LIMIT;
+                match self.epd.show(&mut self.frame, &next, partial).await {
                     Ok(()) => {
-                        previous = Some(state);
+                        valid = true;
                         partial_count = if partial { partial_count + 1 } else { 0 };
                         break;
                     }
                     Err(error) => {
-                        previous = None;
+                        valid = false;
                         log::warn!("U3B refresh attempt {} failed: {:?}", attempt + 1, error);
                         if attempt < 2 {
                             Timer::after_secs(2).await;
                         }
                     }
                 }
+            }
+            if let embassy_futures::select::Either::First(latest) =
+                embassy_futures::select::select(NEXT.wait(), crate::ink::CHANGED.wait()).await {
+                state = latest;
             }
         }
     }

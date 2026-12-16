@@ -17,6 +17,10 @@ impl Runnable for GestureGuard {
         let mut held = None;
         loop {
             match select(keys.next_event(), links.next_event()).await {
+                Either::First(event) if event.pressed && matches!(event.source,
+                    KeyboardEventSource::Key(pos) if pos.row == 3 && pos.col == 7) => {
+                    crate::ink::advance();
+                }
                 Either::First(k) if matches!(k.source, KeyboardEventSource::Touch(_)) => {
                     if k.pressed {
                         held = Some(k.source)

@@ -796,17 +796,6 @@ version = "0.3.0"
 source = "git+https://github.com/embassy-rs/embassy?rev=153b9b2cb44f7bdc4ea3b3af85eb31b8950624f3#153b9b2cb44f7bdc4ea3b3af85eb31b8950624f3"
 
 [[package]]
-name = "embassy-usb-logger"
-version = "0.6.0"
-source = "git+https://github.com/embassy-rs/embassy?rev=153b9b2cb44f7bdc4ea3b3af85eb31b8950624f3#153b9b2cb44f7bdc4ea3b3af85eb31b8950624f3"
-dependencies = [
- "embassy-futures",
- "embassy-sync",
- "embassy-usb",
- "log",
-]
-
-[[package]]
 name = "embedded-graphics"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1741,9 +1730,9 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 [[package]]
 name = "rmk"
 version = "0.9.0"
-source = "git+https://github.com/rmk-rs/rmk?rev=6c44ea32eafb1774caa389846b1a4d64b6c32c87#6c44ea32eafb1774caa389846b1a4d64b6c32c87"
 dependencies = [
  "bt-hci",
+ "byteorder",
  "cortex-m",
  "document-features",
  "embassy-crypto 0.1.0 (git+https://github.com/embassy-rs/embassy.git?rev=bd35bd7a7d19147c8bcae9c2eda99b25e597294c)",
@@ -1754,7 +1743,6 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "embassy-usb",
- "embassy-usb-logger",
  "embedded-hal 1.0.0",
  "embedded-hal-async",
  "embedded-io-async",
@@ -1762,7 +1750,6 @@ dependencies = [
  "embedded-storage-async",
  "futures",
  "heapless 0.9.4",
- "log",
  "p256-cortex-m4",
  "paste",
  "postcard",
@@ -1780,7 +1767,6 @@ dependencies = [
 [[package]]
 name = "rmk-config"
 version = "0.8.0"
-source = "git+https://github.com/rmk-rs/rmk?rev=6c44ea32eafb1774caa389846b1a4d64b6c32c87#6c44ea32eafb1774caa389846b1a4d64b6c32c87"
 dependencies = [
  "config",
  "miniz_oxide",
@@ -1797,7 +1783,6 @@ dependencies = [
 [[package]]
 name = "rmk-macro"
 version = "0.8.0"
-source = "git+https://github.com/rmk-rs/rmk?rev=6c44ea32eafb1774caa389846b1a4d64b6c32c87#6c44ea32eafb1774caa389846b1a4d64b6c32c87"
 dependencies = [
  "cargo_toml",
  "darling 0.24.1",
@@ -1813,9 +1798,9 @@ dependencies = [
 [[package]]
 name = "rmk-types"
 version = "0.4.0"
-source = "git+https://github.com/rmk-rs/rmk?rev=6c44ea32eafb1774caa389846b1a4d64b6c32c87#6c44ea32eafb1774caa389846b1a4d64b6c32c87"
 dependencies = [
  "bitfield-struct",
+ "cobs",
  "heapless 0.9.4",
  "postcard",
  "rmk-config",
@@ -2115,13 +2100,16 @@ version = "0.1.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
+ "embassy-embedded-hal",
  "embassy-executor",
  "embassy-futures",
  "embassy-nrf",
  "embassy-sync",
  "embassy-time",
+ "embassy-usb",
  "embedded-graphics",
  "embedded-hal-async",
+ "embedded-storage-async",
  "log",
  "nrf-mpsl",
  "nrf-sdc",
@@ -2304,7 +2292,6 @@ dependencies = [
  "embedded-io 0.7.1",
  "futures",
  "heapless 0.9.4",
- "log",
  "serde",
  "static_cell",
  "trouble-host-macros",
@@ -2653,3 +2640,8 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[patch.unused]]
+name = "embassy-usb-logger"
+version = "0.6.0"
+source = "git+https://github.com/embassy-rs/embassy?rev=153b9b2cb44f7bdc4ea3b3af85eb31b8950624f3#153b9b2cb44f7bdc4ea3b3af85eb31b8950624f3"

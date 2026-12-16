@@ -30,7 +30,13 @@ impl Triple {
             .or(self.swipe.map(Output::Click))
             .or(tap.then_some(Output::Click(Action::Lookup)))
     }
-    pub(super) fn track(&mut self, now: u64, slots: Slots, n: usize) -> Option<Output> {
+    pub(super) fn track(
+        &mut self,
+        now: u64,
+        slots: Slots,
+        n: usize,
+        threshold: i32,
+    ) -> Option<Output> {
         if self.reject || self.recognized.is_some() {
             return None;
         }
@@ -120,7 +126,7 @@ impl Triple {
             self.delta.1 += step.1;
             let Point(x, y) = self.delta;
             // Accumulate the sum, avoiding loss on slow centroid motion.
-            if x.abs().max(y.abs()) >= 3 * 40 && drift.sq() * 100 >= 75 * 3 * energy {
+            if x.abs().max(y.abs()) >= 3 * threshold && drift.sq() * 100 >= 75 * 3 * energy {
                 self.swipe = if y.abs() > x.abs() {
                     Some(if y < 0 { Action::Up } else { Action::Down })
                 } else if x.abs() > y.abs() {

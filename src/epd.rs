@@ -1,7 +1,7 @@
 use embassy_nrf::gpio::{Input, Output};
 use embassy_time::{Duration, Instant, Timer};
 
-use crate::render::{FRAME_SIZE, Frame, VisualState};
+use crate::render::{FRAME_SIZE, Frame};
 
 // Sweep Pro's partial profile, not the LUT for a generic 200x200 SSD1680 panel.
 #[rustfmt::skip]
@@ -163,7 +163,7 @@ impl Epd {
     pub async fn show(
         &mut self,
         frame: &mut Frame,
-        state: VisualState,
+        next: &Frame,
         partial: bool,
     ) -> Result<(), Error> {
         if partial {
@@ -172,7 +172,7 @@ impl Epd {
         } else {
             self.initialize().await?;
         }
-        frame.render(state);
+        frame.0.copy_from_slice(&next.0);
         self.write_frame(0x24, &frame.0).await?;
         if !partial {
             self.write_frame(0x26, &frame.0).await?;

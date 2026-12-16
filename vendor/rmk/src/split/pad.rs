@@ -1,0 +1,184 @@
+// NXTKB split extension. Only the first 16 bytes are needed by the sensor half.
+use crate::RawMutex;
+use core::cell::RefCell;
+use embassy_sync::{blocking_mutex::Mutex, signal::Signal};
+use rmk_types::{
+    action::{Action, KeyAction},
+    keycode::{HidKeyCode as H, KeyCode},
+    modifier::ModifierCombination,
+};
+pub type Config = [u8; 48];
+pub const DEFAULT: Config = [
+    245, 0, 50, 50, 50, 50, 2, 0, 40, 250, 0, 12, 60, 0, 50, 1, 1, 0, 0, 2, 0, 0, 4, 0, 0, 5, 0, 0,
+    6, 0, 0, 7, 0, 0, 8, 0, 0, 9, 0, 0, 10, 0, 0, 11, 0, 0, 0, 0,
+];
+pub fn valid(c: &Config) -> bool {
+    let interval = u16::from_le_bytes([c[9], c[10]]);
+    c[1] <= 7
+        && c[2..5].iter().all(|n| (1..=100).contains(n))
+        && c[5] <= 100
+        && c[6] <= 5
+        && c[7] <= 3
+        && (5..=100).contains(&c[8])
+        && (80..=500).contains(&interval)
+        && (5..=30).contains(&c[11])
+        && matches!(u16::from_le_bytes([c[12], c[13]]), 15 | 30 | 60 | 120 | 300)
+        && c[14] <= 100
+        && c[15] == 1
+        && c[46..] == [0, 0]
+        && c[16..46].chunks_exact(3).all(|b| match b[0] {
+            0..=17 => b[1..] == [0, 0],
+            18 => b[1] < 16 && matches!(b[2],4..=44|58..=69|76|79..=82),
+            _ => false,
+        })
+}
+struct State {
+    conf: Config,
+    held: [KeyAction; 14],
+    suppress_until: u64,
+    ack: Option<[u8; 16]>,
+}
+static STATE: Mutex<RawMutex, RefCell<State>> = Mutex::new(RefCell::new(State {
+    conf: DEFAULT,
+    held: [KeyAction::No; 14],
+    suppress_until: 0,
+    ack: None,
+}));
+pub static SEND: Signal<RawMutex, ()> = Signal::new();
+pub fn get() -> Config {
+    STATE.lock(|s| s.borrow().conf)
+}
+pub fn params() -> [u8; 16] {
+    STATE.lock(|s| s.borrow().conf[..16].try_into().unwrap())
+}
+pub fn synced() -> bool {
+    STATE.lock(|s| {
+        let s = s.borrow();
+        s.ack.is_some_and(|a| a == s.conf[..16])
+    })
+}
+pub fn apply(c: Config) {
+    if !valid(&c) {
+        return;
+    }
+    STATE.lock(|s| {
+        let mut s = s.borrow_mut();
+        if s.conf[..16] != c[..16] {
+            s.ack = None;
+        }
+        s.conf = c;
+    });
+    SEND.signal(());
+}
+pub static CHANGED: Signal<RawMutex, ()> = Signal::new();
+pub(super) fn receive(p: [u8; 16]) -> bool {
+    STATE.lock(|s| {
+        let mut s = s.borrow_mut();
+        let mut next = s.conf;
+        next[..16].copy_from_slice(&p);
+        if !valid(&next) {
+            return false;
+        }
+        if s.conf != next {
+            s.conf = next;
+            CHANGED.signal(());
+        }
+        true
+    })
+}
+pub(super) fn confirm(p: Option<[u8; 16]>) {
+    STATE.lock(|s| s.borrow_mut().ack = p);
+}
+pub(super) struct Link;
+impl Drop for Link {
+    fn drop(&mut self) {
+        confirm(None)
+    }
+}
+fn now() -> u64 {
+    embassy_time::Instant::now().as_millis()
+}
+pub(crate) fn typed(action: KeyAction) {
+    use KeyAction::*;
+    let modifier = matches!(
+        action,
+        Single(Action::Modifier(_)) | Single(Action::OneShotModifier(_))
+    ) || matches!(action,Single(Action::Key(KeyCode::Hid(k))) if k.is_modifier());
+    STATE.lock(|s| {
+        let mut s = s.borrow_mut();
+        if !(modifier && s.conf[0] & 16 != 0) {
+            s.suppress_until = now() + s.conf[6] as u64 * 100;
+        }
+    });
+}
+pub(super) fn allow_motion() -> bool {
+    STATE.lock(|s| {
+        let s = s.borrow();
+        s.conf[0] & 1 != 0 && now() >= s.suppress_until
+    })
+}
+pub(crate) fn touch(i: usize, pressed: bool) -> KeyAction {
+    STATE.lock(|s| {
+        let mut s = s.borrow_mut();
+        if i >= s.held.len() {
+            return KeyAction::No;
+        }
+        if !pressed {
+            // RMK may resolve the same release twice after resolving a held key.
+            return s.held[i];
+        }
+        let a = if s.conf[0] & 1 == 0 || now() < s.suppress_until {
+            KeyAction::No
+        } else {
+            binding(&s.conf, i)
+        };
+        s.held[i] = a;
+        a
+    })
+}
+fn binding(c: &Config, i: usize) -> KeyAction {
+    use KeyAction::Single;
+    let key = |h| Single(Action::Key(KeyCode::Hid(h)));
+    let combo = |h, m: u8| {
+        Single(Action::KeyWithModifier(
+            h,
+            ModifierCombination::new_from(false, m & 8 != 0, m & 2 != 0, m & 4 != 0, m & 1 != 0),
+        ))
+    };
+    match i {
+        10 => return key(H::MouseBtn1),
+        11 => return combo(H::from(46), 8),
+        12 => return combo(H::from(45), 8),
+        13 => return combo(H::from(39), 8),
+        _ => {}
+    }
+    // Firmware bank 2 ends with Edge. The fourth bank starts with Spread.
+    let n = 16
+        + 3 * match i {
+            8 => 9,
+            9 => 8,
+            n => n,
+        };
+    match c[n] {
+        1 => key(H::MouseBtn1),
+        2 => key(H::MouseBtn2),
+        3 => key(H::MouseBtn3),
+        4 => combo(H::D, 9),
+        5 => combo(H::Up, 1),
+        6 => combo(H::Down, 1),
+        7 => combo(H::Right, 1),
+        8 => combo(H::Left, 1),
+        9 => key(H::F18),
+        10 => key(H::F11),
+        11 => key(H::F19),
+        12 => key(H::MediaPlayPause),
+        13 => key(H::AudioVolUp),
+        14 => key(H::AudioVolDown),
+        v @ 15..=17 => Single(Action::LayerToggleOnly(v - 15)),
+        18 if c[n + 1] == 0 => key(H::from(c[n + 2])),
+        18 => combo(H::from(c[n + 2]), c[n + 1]),
+        _ => KeyAction::No,
+    }
+}
+
+pub static TX_MOTION:core::sync::atomic::AtomicU32=core::sync::atomic::AtomicU32::new(0);

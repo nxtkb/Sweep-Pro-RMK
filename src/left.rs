@@ -4,7 +4,10 @@
 mod epd;
 mod gesture_guard;
 mod gesture_map;
+mod ink;
+mod ink_book;
 mod keymap;
+mod pad_store;
 mod radio;
 mod render;
 mod screen;
@@ -77,6 +80,12 @@ async fn main(spawner: Spawner) {
     let controller = radio::build_sdc(radio_p, &mut rng, mpsl, &mut radio_mem, true).unwrap();
     let driver = usb::Driver::new(p.USBD, Irqs, HardwareVbusDetect::new(Irqs));
     let flash = Flash::take(mpsl, p.NVMC);
+    let shared = embassy_sync::mutex::Mutex::<rmk::RawMutex, _>::new(flash);
+    let mut ink = ink::Store::new(&shared);
+    ink.restore().await;
+    let mut pad_store = pad_store::Store::new(&shared);
+    pad_store.restore().await;
+    let flash = embassy_embedded_hal::flash::partition::Partition::new(&shared, 0, 0x100000);
 
     let rows = [
         Input::new_async(p.P0_09, Irqs, Pull::Down),
@@ -145,6 +154,11 @@ async fn main(spawner: Spawner) {
             ..DeviceConfig::default()
         },
         storage_config: radio::STORAGE,
+        lock_config: rmk::config::LockConfig {
+            unlock_keys: &[(3, 3), (3, 6), (1, 7)],
+            insecure: false,
+            write_requires_unlock: false,
+        },
         ..Default::default()
     };
     let mut data =
@@ -178,7 +192,15 @@ async fn main(spawner: Spawner) {
     );
     // The right half applies cursor gain only to ordinary movement.
     pointing.set_pointing_mode(PointingMode::Cursor(CursorConfig::default()));
-    let mut usb = UsbTransport::new(driver, config.device_config.clone());
+    let host_service = rmk::host::HostService::new(&keymap, &config);
+    let mut builder = UsbTransport::builder(driver, config.device_config.clone());
+    static INK_USB: static_cell::StaticCell<ink::Control> = static_cell::StaticCell::new();
+    builder.usb_builder().handler(INK_USB.init(ink::Control));
+    static PAD_USB: static_cell::StaticCell<pad_store::Control> = static_cell::StaticCell::new();
+    builder
+        .usb_builder()
+        .handler(PAD_USB.init(pad_store::Control));
+    let mut usb = builder.build().with_host_service(&host_service);
     let mut ble = BleTransport::new(
         controller,
         radio::address(0x6c),
@@ -189,9 +211,12 @@ async fn main(spawner: Spawner) {
             row_offset: 0,
             col_offset: keymap::COLS as u8,
         }],
-    );
+    )
+    .with_host_service(&host_service);
     let mut watchdog = Nrf52Watchdog::default_runner(p.WDT);
     run_all!(
+        ink,
+        pad_store,
         screen,
         matrix,
         encoder,

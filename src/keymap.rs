@@ -187,8 +187,13 @@ const fn touch_bank(i: usize) -> TouchAction {
         .with(TouchGesture::TwoFingerTap, gesture_key(b))
         .with(TouchGesture::ThreeFingerTap, gesture_key(c))
 }
-pub const TOUCH: [[TouchAction; 3]; LAYERS] =
-    [[touch_bank(0), touch_bank(1), touch_bank(2)]; LAYERS];
+pub const TOUCH: [[TouchAction; 5]; LAYERS] = [[
+    touch_bank(0),
+    touch_bank(1),
+    touch_bank(2),
+    TouchAction::new(),
+    TouchAction::new(),
+]; LAYERS];
 
 pub fn behavior() -> BehaviorConfig {
     let mut cfg = BehaviorConfig {
@@ -202,8 +207,13 @@ pub fn behavior() -> BehaviorConfig {
             .with_quick_tap_timeout_ms(Some(150)),
         MorseProfile::new(None, Some(MorseMode::Normal), Some(200), Some(200))
             .with_quick_tap_timeout_ms(Some(150)),
-        MorseProfile::new(None, Some(MorseMode::Normal), Some(200), Some(200))
-            .with_enable_flow_tap(Some(false)),
+        MorseProfile::new(
+            None,
+            Some(MorseMode::HoldOnOtherPress),
+            Some(200),
+            Some(200),
+        )
+        .with_enable_flow_tap(Some(false)),
     ] {
         assert!(cfg.morse.profiles.push(profile).is_ok());
     }
