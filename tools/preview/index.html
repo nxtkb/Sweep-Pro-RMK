@@ -97,7 +97,7 @@ const wasm=new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
 const canvas=$('panel'),ctx=canvas.getContext('2d'),W=wasm.side(),stride=wasm.stride();
 const initial={layout:0,output:0,profile:0,ble:true,bonded:true,rb:false,right:true,battery:86,layer:0,caps:false,mods:0,zoom:2,grid:false};
 let s={...initial};
-const groups={layout:['RMK · U3B','旧版对照'],output:['USB','蓝牙','蓝牙 + USB 供电'],profile:['1','2','3','4','5'],layer:['DEF','WIN','NUM','SYM','FUN','MOUSE'],zoom:['1×','2×','3×']};
+const groups={layout:['RMK · Pixel','旧版对照'],output:['USB','蓝牙','蓝牙 + USB 供电'],profile:['1','2','3','4','5'],layer:['DEF','WIN','NUM','SYM','FUN','MOUSE'],zoom:['1×','2×','3×']};
 for(const [id,items] of Object.entries(groups)){
   items.forEach((text,i)=>{let b=document.createElement('button');b.textContent=text;b.onclick=()=>{s[id]=i;if(id==='zoom'&&i===0)s.grid=false;draw()};$(id).appendChild(b)});
 }
@@ -122,7 +122,7 @@ function draw(){
  for(const b of $('mods').children)setPressed(b,s.mods&Number(b.dataset.mask));
  setPressed($('gridBtn'),s.grid);$('screen').classList.toggle('grid',s.grid);
  $('battery').value=s.battery;$('level').textContent=s.battery+'%';
- $('note').textContent=s.layout?'旧版 RMK 的原始画面，供对比。':'与新版固件共用绘图代码。Codex 栏显示空闲状态，右手电量仅在有上报时显示。';
+ $('note').textContent=s.layout?'旧版 RMK 的原始画面，供对比。':'与新版固件共用绘图代码。右手电量仅在有上报时显示。';
  const flags=(s.output!==1?1:0)|(s.output===0?2:0)|(s.ble?36:s.bonded?32:0)|(s.caps?8:0)|(s.right?16:0)|(s.layout?128:0);
  const ptr=wasm.render_frame(flags,s.profile,s.battery,s.layer,s.mods,s.rb?72:255);
  const data=new Uint8Array(wasm.memory.buffer,ptr,W*stride);
@@ -134,7 +134,7 @@ function draw(){
 }
 canvas.onpointermove=e=>{const r=canvas.getBoundingClientRect();$('coords').textContent='X '+Math.floor((e.clientX-r.left)*W/r.width)+'　Y '+Math.floor((e.clientY-r.top)*W/r.height)};
 canvas.onpointerleave=()=>$('coords').textContent='X —　Y —';
-$('export').onclick=()=>{const a=document.createElement('a');a.download='Sweep-Pro-'+(s.layout?'Legacy':'RMK-U3B')+'-'+groups.layer[s.layer]+'-'+s.battery+'.png';a.href=canvas.toDataURL('image/png');a.click()};
+$('export').onclick=()=>{const a=document.createElement('a');a.download='Sweep-Pro-'+(s.layout?'Legacy':'RMK-Pixel')+'-'+groups.layer[s.layer]+'-'+s.battery+'.png';a.href=canvas.toDataURL('image/png');a.click()};
 window.addEventListener('resize',fit);
 draw();
 </script></html>
