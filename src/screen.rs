@@ -100,11 +100,12 @@ impl Screen {
         loop {
             Timer::after_millis(100).await;
             state = NEXT.try_take().unwrap_or(state);
+            let mut deadline = None;
             for attempt in 0..3 {
                 if let Some(latest) = NEXT.try_take() {
                     state = latest;
                 }
-                crate::ink::draw(&mut next, state);
+                deadline = crate::ink::draw(&mut next, state);
                 if valid && self.frame.0 == next.0 {
                     break;
                 }
@@ -124,8 +125,16 @@ impl Screen {
                     }
                 }
             }
-            if let embassy_futures::select::Either::First(latest) =
-                embassy_futures::select::select(NEXT.wait(), crate::ink::CHANGED.wait()).await {
+            // Absolute deadline includes the time spent refreshing the panel.
+            // No clock wakeups on other pages or before the first USB sync.
+            let minute = async {
+                match deadline {
+                    Some(ms) => Timer::at(embassy_time::Instant::from_millis(ms)).await,
+                    None => core::future::pending::<()>().await,
+                }
+            };
+            if let embassy_futures::select::Either3::First(latest) =
+                embassy_futures::select::select3(NEXT.wait(), crate::ink::CHANGED.wait(), minute).await {
                 state = latest;
             }
         }

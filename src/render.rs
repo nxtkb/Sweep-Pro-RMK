@@ -1,5 +1,5 @@
 // The same renderer is compiled for nRF52840, desktop and WebAssembly.
-// tools/u3b/assets.py captures the original LVGL widgets as packed I1 tiles.
+// NXTKB desktop/tools/ink-home.mjs generates both sets of 1-bit tiles.
 use embedded_graphics::{
     image::{Image, ImageRaw},
     pixelcolor::BinaryColor,
@@ -114,9 +114,6 @@ impl Frame {
             32,
         );
         let layer = if s.layer < 6 { s.layer as usize } else { 0 };
-        if layer < 2 {
-            self.tile(include_bytes!("u3b/idle.bin"), 0, (152, 12), 0, 116);
-        }
         self.tile(include_bytes!("u3b/layers.bin"), layer, (64, 23), 0, 129);
         let mods = (s.mods | (s.mods >> 4)) & 15;
         self.tile(

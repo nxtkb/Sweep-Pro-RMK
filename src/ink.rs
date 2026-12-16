@@ -7,6 +7,11 @@ use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use nrf_mpsl::Flash;
 use rmk::{RawMutex, core_traits::Runnable};
 
+#[path = "ink_clock.rs"]
+mod clock;
+use embassy_time::Instant;
+static CLOCK: Mutex<RawMutex, Option<clock::Clock>> = Mutex::new(None);
+
 const SLOT: u32 = 0x6000;
 static ACTIVE: Mutex<RawMutex, Book> = Mutex::new(Book::new());
 pub static CHANGED: Signal<RawMutex, ()> = Signal::new();
@@ -18,15 +23,24 @@ pub fn advance() {
     }
 }
 
-pub fn draw(out: &mut Frame, state: VisualState) {
-    ACTIVE.try_lock().unwrap().draw(&mut out.0, |pixels| {
+pub fn draw(out: &mut Frame, state: VisualState) -> Option<u64> {
+    let book = ACTIVE.try_lock().unwrap();
+    if let Some(template) = book.clock_template() {
+        let now = Instant::now().as_millis();
+        let value = *CLOCK.try_lock().unwrap();
+        clock::draw(&mut out.0, template, value, now);
+        return value.and_then(|c| c.next(now));
+    }
+    book.draw(&mut out.0, |pixels| {
         let mut frame = Frame([255; FRAME_SIZE]);
         frame.render(state);
         pixels.copy_from_slice(&frame.0);
     });
+    None
 }
 
 struct Upload {
+    live: bool,
     bytes: [u8; MAX],
     received: usize,
     length: usize,
@@ -35,6 +49,7 @@ struct Upload {
 }
 
 static STAGING: Mutex<RawMutex, Upload> = Mutex::new(Upload {
+    live: false,
     bytes: [0; MAX],
     received: 0,
     length: 0,
@@ -51,11 +66,12 @@ impl Upload {
         if self.status == 2 {
             return false;
         }
-        if value == 0xffff && data.len() == 8 {
+        if matches!(value, 0xffff | 0xfffd) && data.len() == 8 {
             let length = word(data) as usize;
             if length < 4 || length > MAX || length % 4 != 0 {
                 return false;
             }
+            self.live = value == 0xfffd;
             self.length = length;
             self.checksum = word(&data[4..]);
             self.received = 0;
@@ -98,6 +114,17 @@ impl embassy_usb::device::Handler for Control {
         if !ours(req) {
             return None;
         }
+        // Calibration is independent of page uploads and never writes flash.
+        if req.value == 0xfffc {
+            let Some(value) = clock::Clock::sync(data, Instant::now().as_millis()) else {
+                return Some(OutResponse::Rejected);
+            };
+            *CLOCK.try_lock().unwrap() = Some(value);
+            if ACTIVE.try_lock().unwrap().clock_template().is_some() {
+                CHANGED.signal(());
+            }
+            return Some(OutResponse::Accepted);
+        }
         Some(
             if STAGING
                 .try_lock()
@@ -112,6 +139,20 @@ impl embassy_usb::device::Handler for Control {
     fn control_in<'a>(&'a mut self, req: Request, buf: &'a mut [u8]) -> Option<InResponse<'a>> {
         if !ours(req) {
             return None;
+        }
+        if req.value == 3 && req.length == 4 && buf.len() >= 4 {
+            return Some(InResponse::Accepted(b"HOM1"));
+        }
+        if req.value == 2 && req.length == 4 && buf.len() >= 4 {
+            return Some(InResponse::Accepted(b"CLK1"));
+        }
+        if req.value == 1 && req.length == 8 && buf.len() >= 8 {
+            buf[..4].copy_from_slice(b"AI01");
+            buf[4..8].copy_from_slice(&ACTIVE.try_lock().unwrap().settings());
+            return Some(InResponse::Accepted(&buf[..8]));
+        }
+        if buf.len() < 12 || req.length != 12 || req.value != 0 {
+            return Some(InResponse::Rejected);
         }
         buf[..12].copy_from_slice(b"INK1\x02\x06\x98\x98\0\0\0\0");
         if let Ok(stage) = STAGING.try_lock() {
@@ -166,7 +207,10 @@ impl<'a> Store<'a> {
         if !valid(data) || crc(data) != checksum {
             return Err(());
         }
-        if ACTIVE.try_lock().unwrap().bytes[..data.len()] == *data {
+        if ACTIVE
+            .try_lock()
+            .is_ok_and(|book| !book.live && book.bytes[..data.len()] == *data)
+        {
             return Ok(());
         }
         let base = SLOT - self.slot;
@@ -216,7 +260,13 @@ impl Runnable for Store<'_> {
             COMMIT.wait().await;
             let mut stage = STAGING.lock().await;
             let data = &stage.bytes[..stage.length];
-            if self.save(data, stage.checksum).await.is_ok() {
+            if stage.live {
+                let ok = crc(data) == stage.checksum && ACTIVE.try_lock().unwrap().update(data);
+                if ok {
+                    CHANGED.signal(());
+                }
+                stage.status = if ok { 3 } else { 4 };
+            } else if self.save(data, stage.checksum).await.is_ok() {
                 ACTIVE.try_lock().unwrap().load(data);
                 CHANGED.signal(());
                 stage.status = 3;
