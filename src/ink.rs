@@ -9,6 +9,9 @@ use rmk::{RawMutex, core_traits::Runnable};
 
 #[path = "ink_clock.rs"]
 mod clock;
+#[path = "ink_typing.rs"]
+mod typing;
+static TYPING: Mutex<RawMutex, typing::Stats> = Mutex::new(typing::Stats::new());
 use embassy_time::Instant;
 static CLOCK: Mutex<RawMutex, Option<clock::Clock>> = Mutex::new(None);
 
@@ -16,6 +19,20 @@ const SLOT: u32 = 0x6000;
 static ACTIVE: Mutex<RawMutex, Book> = Mutex::new(Book::new());
 pub static CHANGED: Signal<RawMutex, ()> = Signal::new();
 static COMMIT: Signal<RawMutex, ()> = Signal::new();
+
+fn timing() -> (u64, Option<u64>) {
+    let now = Instant::now().as_millis();
+    let local = CLOCK.try_lock().unwrap().and_then(|c| c.time(now));
+    (now, local)
+}
+
+pub fn record_key() {
+    let (now, local) = timing();
+    let wake = TYPING.try_lock().unwrap().press(now, local);
+    if wake && ACTIVE.try_lock().unwrap().typing_template().is_some() {
+        CHANGED.signal(());
+    }
+}
 
 pub fn advance() {
     if ACTIVE.try_lock().unwrap().advance() {
@@ -25,6 +42,13 @@ pub fn advance() {
 
 pub fn draw(out: &mut Frame, state: VisualState) -> Option<u64> {
     let book = ACTIVE.try_lock().unwrap();
+    if let Some((layout, template)) = book.typing_template() {
+        let (now, local) = timing();
+        let (values, next) = TYPING.try_lock().unwrap().snapshot(now, local);
+        out.0.copy_from_slice(template);
+        typing::draw(&mut out.0, layout, values);
+        return next;
+    }
     if let Some(template) = book.clock_template() {
         let now = Instant::now().as_millis();
         let value = *CLOCK.try_lock().unwrap();
@@ -120,7 +144,8 @@ impl embassy_usb::device::Handler for Control {
                 return Some(OutResponse::Rejected);
             };
             *CLOCK.try_lock().unwrap() = Some(value);
-            if ACTIVE.try_lock().unwrap().clock_template().is_some() {
+            let book = ACTIVE.try_lock().unwrap();
+            if book.clock_template().is_some() || book.typing_template().is_some() {
                 CHANGED.signal(());
             }
             return Some(OutResponse::Accepted);
@@ -139,6 +164,15 @@ impl embassy_usb::device::Handler for Control {
     fn control_in<'a>(&'a mut self, req: Request, buf: &'a mut [u8]) -> Option<InResponse<'a>> {
         if !ours(req) {
             return None;
+        }
+        if req.value == 4 && req.length == 16 && buf.len() >= 16 {
+            let (now, local) = timing();
+            let (stats, _) = TYPING.try_lock().unwrap().snapshot(now, local);
+            buf[..4].copy_from_slice(b"TYP1");
+            buf[4..8].copy_from_slice(&stats.keys.to_le_bytes());
+            buf[8..12].copy_from_slice(&stats.seconds.to_le_bytes());
+            buf[12..16].copy_from_slice(&stats.wpm.to_le_bytes());
+            return Some(InResponse::Accepted(&buf[..16]));
         }
         if req.value == 3 && req.length == 4 && buf.len() >= 4 {
             return Some(InResponse::Accepted(b"HOM1"));

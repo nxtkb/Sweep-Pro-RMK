@@ -33,6 +33,7 @@ pub fn valid(data: &[u8]) -> bool {
         && data[1] < data[0]
         && data.len() == 4 + data[0] as usize * PAGE
         && data[4..].chunks_exact(PAGE).filter(|p| p[0] == 2).count() <= 1
+        && data[4..].chunks_exact(PAGE).filter(|p| p[0] == 4).count() <= 1
         && (data[2..4] == [0, 0]
             || ((1..=4).contains(&data[2])
                 && (1..=6).contains(&data[3])
@@ -46,6 +47,7 @@ pub fn valid(data: &[u8]) -> bool {
                     .any(|page| page[3] == 0xa1 && page[0] == 0 && page[1] <= 1)))
         && data[4..].chunks_exact(PAGE).all(|page| {
             page[0] == 0
+                || (page[0] == 4 && page[1] == 1 && page[2] < 3 && page[3..16] == [0; 13])
                 || (page[0] == 2 && page[1] == 1 && page[2..16] == [0; 14])
                 || (page[0] == 1 && page[1] < 64 && page[3] <= 1 && valid_layout(page, &TILES))
                 || (page[0] == 3 && page[3] == 0 && valid_layout(page, &HOME))
@@ -80,6 +82,11 @@ impl Book {
         self.live = false;
         self.bytes[..data.len()].copy_from_slice(data);
         self.current = data[1] as usize;
+    }
+    pub fn typing_template(&self) -> Option<(u8, &[u8])> {
+        let start = 4 + PAGE * self.current;
+        (self.bytes[0] != 0 && self.bytes[start] == 4)
+            .then(|| (self.bytes[start + 2], &self.bytes[start + 16..start + PAGE]))
     }
     pub fn clock_template(&self) -> Option<&[u8]> {
         let start = 4 + PAGE * self.current;
@@ -160,6 +167,30 @@ impl Book {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn five_pages_with_live_typing_and_ai() {
+        let mut data = [0; 4 + 5 * PAGE];
+        data[..4].copy_from_slice(&[5, 1, 2, 2]);
+        data[7 + PAGE] = 0xa1;
+        data[4 + PAGE*2..7 + PAGE*2].copy_from_slice(&[4,1,2]);
+        data[4 + PAGE*3..6 + PAGE*3].copy_from_slice(&[2,1]);
+        assert!(valid(&data));
+        let mut book = Book::new();
+        book.load(&data);
+        assert!(book.advance());
+        let mut update = [255; FRAME + 4];
+        update[..4].copy_from_slice(&book.settings());
+        assert!(book.update(&update));
+        assert_eq!(book.typing_template().unwrap(), (2, &[0; FRAME][..]));
+        assert!(book.advance());
+        assert!(book.clock_template().is_some());
+        assert!(book.typing_template().is_none());
+        data[6 + PAGE*2] = 3;
+        assert!(!valid(&data));
+        data[6 + PAGE*2] = 0;
+        data[4..6].copy_from_slice(&[4,1]);
+        assert!(!valid(&data));
+    }
     #[test]
     fn clock_and_monitor_have_independent_pages() {
         let mut data = [0; 4 + 2 * PAGE];

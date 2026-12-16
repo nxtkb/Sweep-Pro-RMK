@@ -28,7 +28,7 @@ impl Clock {
             .then_some(Self { local, anchor: now })
     }
 
-    fn time(self, now: u64) -> Option<u64> {
+    pub fn time(self, now: u64) -> Option<u64> {
         let local = self.local.checked_add(now.checked_sub(self.anchor)?)?;
         (local < END).then_some(local)
     }

@@ -13,5 +13,5 @@ def verify(path, required):
 
 
 if __name__ == "__main__":
-    verify(sys.argv[1], ["INK1", "AI01", "CLK1", "HOM1", "TPD1"])
+    verify(sys.argv[1], ["INK1", "AI01", "CLK1", "HOM1", "TYP1", "TPD1"])
     verify(sys.argv[2], ["Sweep Pro RMK Right Debug"])
