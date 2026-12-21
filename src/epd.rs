@@ -165,7 +165,7 @@ impl Epd {
         frame: &mut Frame,
         next: &Frame,
         partial: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         if partial {
             self.cmd(0x32, &PARTIAL_LUT).await?;
             self.write_frame(0x26, &frame.0).await?;
@@ -186,6 +186,7 @@ impl Epd {
         }
         log::info!("U3B partial={} BUSY={}ms", partial, duration);
         Timer::at(start + Duration::from_millis(if partial { 1050 } else { 4200 })).await;
-        self.ready().await
+        self.ready().await?;
+        Ok(duration)
     }
 }

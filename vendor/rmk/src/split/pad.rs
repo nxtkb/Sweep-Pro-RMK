@@ -7,6 +7,8 @@ use rmk_types::{
     keycode::{HidKeyCode as H, KeyCode},
     modifier::ModifierCombination,
 };
+#[path="desktop.rs"]
+mod desktop;
 pub type Config = [u8; 48];
 pub const DEFAULT: Config = [
     245, 0, 50, 50, 50, 50, 2, 0, 40, 250, 0, 12, 60, 0, 50, 1, 1, 0, 0, 2, 0, 0, 4, 0, 0, 5, 0, 0,
@@ -25,7 +27,7 @@ pub fn valid(c: &Config) -> bool {
         && matches!(u16::from_le_bytes([c[12], c[13]]), 15 | 30 | 60 | 120 | 300)
         && c[14] <= 100
         && c[15] == 1
-        && c[46..] == [0, 0]
+        && (c[46] & 0x7f) <= 2 && c[47] <= 240
         && c[16..46].chunks_exact(3).all(|b| match b[0] {
             0..=17 => b[1..] == [0, 0],
             18 => b[1] < 16 && matches!(b[2],4..=44|58..=69|76|79..=82),
@@ -103,7 +105,13 @@ impl Drop for Link {
 fn now() -> u64 {
     embassy_time::Instant::now().as_millis()
 }
+pub(crate) fn mouse(action: KeyAction) -> bool {
+    matches!(action, KeyAction::Single(Action::Key(KeyCode::Hid(k))) |
+        KeyAction::TapHold(Action::Key(KeyCode::Hid(k)), _, _) |
+        KeyAction::Tap(Action::Key(KeyCode::Hid(k))) if k.is_mouse_key())
+}
 pub(crate) fn typed(action: KeyAction) {
+    if mouse(action) { return; }
     use KeyAction::*;
     let modifier = matches!(
         action,
@@ -116,7 +124,7 @@ pub(crate) fn typed(action: KeyAction) {
         }
     });
 }
-pub(super) fn allow_motion() -> bool {
+pub(crate) fn allow_motion() -> bool {
     STATE.lock(|s| {
         let s = s.borrow();
         s.conf[0] & 1 != 0 && now() >= s.suppress_until
@@ -152,9 +160,9 @@ fn binding(c: &Config, i: usize) -> KeyAction {
     };
     match i {
         10 => return key(H::MouseBtn1),
-        11 => return combo(H::from(46), 8),
-        12 => return combo(H::from(45), 8),
-        13 => return combo(H::from(39), 8),
+        11 => return combo(H::from(46), desktop::zoom_modifier(c[46] & 0x7f)),
+        12 => return combo(H::from(45), desktop::zoom_modifier(c[46] & 0x7f)),
+        13 => return combo(H::from(39), desktop::zoom_modifier(c[46] & 0x7f)),
         _ => {}
     }
     // Firmware bank 2 ends with Edge. The fourth bank starts with Spread.
@@ -164,6 +172,9 @@ fn binding(c: &Config, i: usize) -> KeyAction {
             9 => 8,
             n => n,
         };
+    if let Some((usage, mods)) = desktop::chord(c[46] & 0x7f, c[n]) {
+        return if mods == 0 { key(H::from(usage)) } else { combo(H::from(usage), mods) };
+    }
     match c[n] {
         1 => key(H::MouseBtn1),
         2 => key(H::MouseBtn2),
@@ -228,5 +239,17 @@ pub fn display() -> (Config, u8, Option<u64>) {
         let synced = s.ack.is_some_and(|a| a == s.conf[..16]);
         let (code, expiry) = s.remote.status(s.conf[0] & 1 != 0, synced, at);
         (s.conf, code, expiry)
+    })
+}
+
+// Evaluate the same central policy without pressing a key or changing held bindings.
+pub(super) fn test_block(code:u8)->u8 {
+    let at=now();
+    STATE.lock(|s| {
+        let s=s.borrow();
+        if s.conf[0]&1==0 {return 64}
+        if at<s.suppress_until {return 128}
+        if (5..=13).contains(&code) && binding(&s.conf,(code-5) as usize)==KeyAction::No {return 64}
+        0
     })
 }

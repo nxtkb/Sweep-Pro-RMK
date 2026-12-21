@@ -36,26 +36,66 @@ fn ours(req: Request) -> bool {
 }
 impl embassy_usb::device::Handler for Control {
     fn control_out(&mut self, req: Request, data: &[u8]) -> Option<OutResponse> {
-        if !ours(req) || req.value != 0 {
+        // A host hint cannot turn on automatic mode or replace another setting.
+        if ours(req) && req.value == 6 && req.length == 5 {
+            let mut c = pad::get();
+            if data.len() != 5 || &data[..4] != b"OSM1" || data[4] > 2 || c[46] & 128 == 0 {
+                return Some(OutResponse::Rejected);
+            }
+            if c[46] != (128 | data[4]) {
+                c[46] = 128 | data[4];
+                STATUS.store(0, Relaxed);
+                pad::apply(c);
+                COMMIT.signal(());
+            }
+            return Some(OutResponse::Accepted);
+        }
+        if !ours(req) || !matches!(req.value, 0 | 7) {
             return None;
         }
-        let Some((0x3000, c)) = decode(data) else {
+        let Some((0x3000, mut c)) = decode(data) else {
             return Some(OutResponse::Rejected);
         };
+        // Older clients only see the original 47 settings bytes.
+        if req.value == 0 {
+            c[47] = pad::get()[47];
+        } else if c[47] == 0 {
+            return Some(OutResponse::Rejected);
+        }
         STATUS.store(0, Relaxed);
         pad::apply(c);
         COMMIT.signal(());
         Some(OutResponse::Accepted)
     }
     fn control_in<'a>(&'a mut self, req: Request, buf: &'a mut [u8]) -> Option<InResponse<'a>> {
+        if ours(req) && req.value == 6 && req.length == 5 && buf.len() >= 5 {
+            buf[..4].copy_from_slice(b"OSM1");
+            buf[4] = pad::get()[46];
+            return Some(InResponse::Accepted(&buf[..5]));
+        }
+        if ours(req) && req.value == 5 && req.length == 4 && buf.len() >= 4 {
+            buf[..4].copy_from_slice(b"OSM1");
+            return Some(InResponse::Accepted(&buf[..4]));
+        }
         if !ours(req) || buf.len() < 60 || req.length != 60 {
             return None;
         }
         let flags = STATUS.load(Relaxed) as u32 + pad::synced() as u32;
         let bytes = match req.value {
-            0 => packet(b"TPD1", 0x3000 + flags, pad::get()),
+            2..=4 => {
+                let (header, data) = rmk::split::pad_trace::read(req.value);
+                packet(b"TPT1", header, data)
+            }
+            0 | 7 => {
+                let mut c = pad::get();
+                if req.value == 0 {
+                    c[47] = 0;
+                }
+                packet(b"TPD1", 0x3000 + flags, c)
+            }
             1 => {
-                let (config, health, _) = pad::display();
+                let (mut config, health, _) = pad::display();
+                config[47] = 0;
                 packet(b"TPH1", 0x3000 + flags + ((health as u32) << 16), config)
             }
             _ => return Some(InResponse::Rejected),
@@ -88,6 +128,9 @@ impl<'a> Store<'a> {
                 self.generation = n;
                 self.saved = c;
             }
+        }
+        if self.saved[47] == 0 {
+            self.saved[47] = 1;
         }
         pad::apply(self.saved);
     }

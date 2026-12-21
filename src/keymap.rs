@@ -8,7 +8,7 @@ use rmk::types::morse::{MorseMode, MorseProfile};
 
 pub const ROWS: usize = 4;
 pub const COLS: usize = 5;
-pub const LAYERS: usize = 6;
+pub const LAYERS: usize = 7;
 pub const REPORT_ID: u8 = 31;
 const REPORT: KeyAction = KeyAction::Single(Action::User(REPORT_ID));
 const N: KeyAction = KeyAction::No;
@@ -41,7 +41,6 @@ const fn user(id: u8) -> KeyAction {
     KeyAction::Single(Action::User(id))
 }
 
-const X: KeyAction = dual(H::X, Action::Key(KeyCode::Hid(H::MouseBtn1)), 1);
 const MUTE: KeyAction = key(H::AudioMute);
 const D_MAC: KeyAction = hrm(H::D, H::LCtrl);
 const F_MAC: KeyAction = hrm(H::F, H::LGui);
@@ -54,13 +53,13 @@ const LEFT_KEYS: [[[KeyAction; COLS]; ROWS]; LAYERS] = [
     [
         [key(H::Q), key(H::W), key(H::E), key(H::R), key(H::T)],
         [key(H::A), hrm(H::S, H::LAlt), D_MAC, F_MAC, key(H::G)],
-        [key(H::Z), X, key(H::C), key(H::V), key(H::B)],
+        [key(H::Z), key(H::X), key(H::C), key(H::V), key(H::B)],
         [N, N, MUTE, layer_tab(), key(H::LShift)],
     ],
     [
         [key(H::Q), key(H::W), key(H::E), key(H::R), key(H::T)],
         [key(H::A), hrm(H::S, H::LAlt), D_WIN, F_WIN, key(H::G)],
-        [key(H::Z), X, key(H::C), key(H::V), key(H::B)],
+        [key(H::Z), key(H::X), key(H::C), key(H::V), key(H::B)],
         [N, N, MUTE, layer_tab(), key(H::LShift)],
     ],
     [
@@ -86,6 +85,13 @@ const LEFT_KEYS: [[[KeyAction; COLS]; ROWS]; LAYERS] = [
         [T, T, T, T, T],
         [T, T, T, T, T],
         [N, N, MUTE, key(H::Space), key(H::LShift)],
+    ],
+    [
+        [T; COLS],
+        [key(H::MouseBtn4), key(H::MouseBtn3), key(H::MouseBtn1),
+         dual(H::MouseBtn2, Action::Key(KeyCode::Hid(H::LGui)), 2), key(H::MouseBtn5)],
+        [T; COLS],
+        [T; COLS],
     ],
 ];
 
@@ -135,6 +141,7 @@ const RIGHT_KEYS: [[[KeyAction; COLS]; ROWS]; LAYERS] = [
         [T, key(H::MouseBtn4), key(H::MouseBtn3), key(H::MouseBtn5), T],
         [key(H::MouseBtn1), key(H::MouseBtn2), N, N, N],
     ],
+    [[T; COLS]; ROWS],
 ];
 
 const fn combined_keys() -> [[[KeyAction; COLS * 2]; ROWS]; LAYERS] {
@@ -166,7 +173,7 @@ const fn gesture_key(a: nxtkb_gestures::Action) -> KeyAction {
     let code = match a {
         G::Left => return key(H::MouseBtn1),
         G::Right => return key(H::MouseBtn2),
-        G::Close => return key(H::F18),
+        G::ThreeHold => return key(H::F18),
         G::Edge => return key(H::F19),
         G::Up => H::Up,
         G::Down => H::Down,
@@ -200,6 +207,16 @@ pub fn behavior() -> BehaviorConfig {
         tri_layer: Some([2, 3, 4]),
         ..Default::default()
     };
+    assert!(
+        cfg.auto_mouse_layer
+            .push(rmk::config::AutoMouseLayerConfig::new(
+                Some(0),
+                6,
+                Duration::from_millis(600),
+                2,
+            ))
+            .is_ok()
+    );
     cfg.morse.enable_flow_tap = true;
     cfg.morse.prior_idle_time = Duration::from_millis(125);
     for profile in [

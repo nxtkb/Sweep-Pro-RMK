@@ -15,6 +15,7 @@ pub(crate) mod dfu;
 pub(crate) mod driver;
 pub mod peripheral;
 pub mod pad;
+pub mod pad_trace;
 #[cfg(feature = "rp2040")]
 pub mod rp;
 #[cfg(not(feature = "_ble"))]
@@ -107,6 +108,9 @@ pub(crate) enum SplitMessage {
     Pad([u8;16]),
     PadAck([u8;16]),
     PadHealth(u8),
+    TraceLease(u8),
+    TraceAck(u8),
+    TraceData([u8;16]),
 }
 
 // -----------------------------------------------------------------------

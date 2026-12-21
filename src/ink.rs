@@ -183,6 +183,10 @@ impl embassy_usb::device::Handler for Control {
         if !ours(req) {
             return None;
         }
+        if req.value == 5 && req.length == 5 && buf.len() >= 5 {
+            buf[..5].copy_from_slice(&crate::epd_health::report());
+            return Some(InResponse::Accepted(&buf[..5]));
+        }
         if req.value == 4 && req.length == 16 && buf.len() >= 16 {
             let (now, local) = timing();
             let (stats, _) = TYPING.try_lock().unwrap().snapshot(now, local);

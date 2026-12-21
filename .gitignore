@@ -3,3 +3,5 @@
 *.uf2
 .DS_Store
 __pycache__/
+
+/tools/host-r38/target/

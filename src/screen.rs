@@ -111,12 +111,15 @@ impl Screen {
                 }
                 let partial = valid && partial_count < PARTIAL_LIMIT;
                 match self.epd.show(&mut self.frame, &next, partial).await {
-                    Ok(()) => {
+                    Ok(pulse_ms) => {
+                        // A missing pulse is diagnostic only. Keep existing refresh timing and retries.
+                        crate::epd_health::record(Some(pulse_ms));
                         valid = true;
                         partial_count = if partial { partial_count + 1 } else { 0 };
                         break;
                     }
                     Err(error) => {
+                        crate::epd_health::record(None);
                         valid = false;
                         log::warn!("U3B refresh attempt {} failed: {:?}", attempt + 1, error);
                         if attempt < 2 {
@@ -133,13 +136,13 @@ impl Screen {
                     None => core::future::pending::<()>().await,
                 }
             };
-            if let Either4::First(latest) =
-                select4(
-                    NEXT.wait(),
-                    crate::ink::CHANGED.wait(),
-                    due,
-                    rmk::split::pad::DISPLAY.wait(),
-                ).await
+            if let Either4::First(latest) = select4(
+                NEXT.wait(),
+                crate::ink::CHANGED.wait(),
+                due,
+                rmk::split::pad::DISPLAY.wait(),
+            )
+            .await
             {
                 state = latest;
             }
@@ -156,11 +159,20 @@ async fn events() -> ! {
     let mut right_link = PeripheralConnectedEvent::subscriber();
     let mut state = State::default();
     let mut right_battery = PeripheralBatteryEvent::subscriber();
+    let mut auto_due = None;
     let mut sent = state.visual();
     NEXT.signal(sent);
     loop {
         let display_events = select4(
-            layers.next_event(),
+            async {
+                if let Some(deadline) = auto_due {
+                    embassy_time::with_deadline(deadline, layers.next_event())
+                        .await
+                        .ok()
+                } else {
+                    Some(layers.next_event().await)
+                }
+            },
             connection.next_event(),
             battery.next_event(),
             leds.next_event(),
@@ -173,7 +185,16 @@ async fn events() -> ! {
         );
         match embassy_futures::select::select(display_events, input_events).await {
             embassy_futures::select::Either::First(event) => match event {
-                Either4::First(event) => state.layer = event.0,
+                // Reuse the mouse icon for sustained pointer activity only.
+                Either4::First(Some(event)) if event.0 == 6 => {
+                    auto_due.get_or_insert_with(|| {
+                        embassy_time::Instant::now() + Duration::from_secs(1)
+                    });
+                }
+                Either4::First(event) => {
+                    auto_due = None;
+                    state.layer = event.map_or(5, |v| v.0);
+                }
                 Either4::Second(event) => state.connection = event.0,
                 Either4::Third(event) => state.battery = Some(screen_battery(event.0)),
                 Either4::Fourth(event) => state.caps = event.0.caps_lock(),

@@ -113,6 +113,7 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                     e = key_sub.next_message_pure().fuse() => SplitMessage::Key(e),
                     e = pointing_sub.next_message_pure().fuse() => SplitMessage::Pointing(e),
                     e = battery_sub.next_event().fuse() => SplitMessage::BatteryStatus(e),
+                    f = super::pad_trace::QUEUE.receive().fuse() => SplitMessage::TraceData(f),
                     _ = super::pad::REPORT.wait().fuse() => SplitMessage::PadHealth(super::pad::sensor()),
                 }
             };
@@ -121,6 +122,10 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                 Either::First(m) => match m {
                     // Process split messages from the central
                     Ok(split_message) => match split_message {
+                        SplitMessage::TraceLease(id) => {
+                            super::pad_trace::lease(id);
+                            self.split_driver.write(&SplitMessage::TraceAck(id)).await.ok();
+                        }
                         SplitMessage::Pad(p) => {
                             if super::pad::receive(p) {
                                 self.split_driver.write(&SplitMessage::PadAck(p)).await.ok();

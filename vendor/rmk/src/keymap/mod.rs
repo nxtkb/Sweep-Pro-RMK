@@ -1,3 +1,7 @@
+#[cfg(feature="split")]
+mod sweep_policy;
+#[cfg(feature="split")]
+mod sweep;
 pub(crate) mod combo;
 pub(crate) mod macros;
 #[cfg(all(feature = "storage", feature = "host"))]
@@ -185,6 +189,10 @@ pub struct KeyMap<'a> {
 }
 
 struct KeyMapInner<'a> {
+    #[cfg(feature="split")]
+    sweep: sweep_policy::Session,
+    #[cfg(feature="split")]
+    sweep_f: Option<KeyAction>,
     row: usize,
     col: usize,
     num_layer: usize,
@@ -353,6 +361,14 @@ impl KeyMapInner<'_> {
         if let KeyboardEventSource::Touch(pos)=event.source {
             return crate::split::pad::touch(pos.id as usize * 3 + pos.gesture as usize, event.pressed);
         }
+        // RMK re-resolves buffered holds after a layer change. Preserve both
+        // halves of F from the actual press through the final release lookup.
+        #[cfg(feature="split")]
+        if matches!(event.source, KeyboardEventSource::Key(k) if k.row==1 && k.col==3)
+            && let Some(action) = self.sweep_f {
+            self.replace_layer_cache(event.source, if event.pressed {6} else {self.behavior.default_layer});
+            return action;
+        }
         if !event.pressed {
             let layer = self.replace_layer_cache(event.source, self.behavior.default_layer);
             return self.get_action_at(event.source, layer as usize);
@@ -418,6 +434,11 @@ impl KeyMapInner<'_> {
     }
 
     fn update_tri_layer(&mut self) {
+        #[cfg(feature="split")]
+        if self.sweep.active && !self.sweep_base() {
+            self.sweep.active = false;
+            self.layer_state[6] = false;
+        }
         if let Some(ref tri_layer) = self.behavior.tri_layer {
             self.layer_state[tri_layer[2] as usize] =
                 self.layer_state[tri_layer[0] as usize] && self.layer_state[tri_layer[1] as usize];
@@ -496,6 +517,10 @@ impl<'a> KeyMap<'a> {
 
         KeyMap {
             inner: RefCell::new(KeyMapInner {
+                #[cfg(feature="split")]
+                sweep: Default::default(),
+                #[cfg(feature="split")]
+                sweep_f: None,
                 row: ROW,
                 col: COL,
                 num_layer: NUM_LAYER,

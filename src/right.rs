@@ -2,18 +2,20 @@
 #![no_main]
 
 mod gesture;
+mod touch_trace;
 mod gesture_map;
 mod pad_health;
 mod radio;
 
 use embassy_executor::Spawner;
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pull};
+use embassy_nrf::interrupt::{self, InterruptExt};
 use embassy_nrf::peripherals::{
     P0_09, P0_10, P0_11, P0_17, P1_00, P1_06, P1_11, RNG, TWISPI0, USBD,
 };
 use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
-use embassy_nrf::{bind_interrupts, gpio, rng, twim, usb};
-use embassy_time::Timer;
+use embassy_nrf::{bind_interrupts, gpio, rng, saadc, twim, usb};
+use embassy_time::{Duration, Timer};
 
 use nrf_mpsl::Flash;
 use nrf_sdc::{self as sdc, mpsl};
@@ -24,6 +26,8 @@ use rmk::config::{DeviceConfig, build_serial_number};
 use rmk::debounce::default_debouncer::DefaultDebouncer;
 use rmk::futures::future::join3;
 
+use rmk::input_device::adc::{AnalogEventType, NrfAdc};
+use rmk::input_device::battery::BatteryProcessor;
 use rmk::input_device::rotary_encoder::{ResolutionPhase, RotaryEncoder};
 use rmk::matrix::Matrix;
 use rmk::run_all;
@@ -39,6 +43,7 @@ bind_interrupts!(struct Irqs {
         gpio::InterruptHandler<P0_11>, gpio::InterruptHandler<P1_00>, gpio::InterruptHandler<P0_17>;
     USBD => usb::InterruptHandler<USBD>;
     RNG => rng::InterruptHandler<RNG>;
+    SAADC => saadc::InterruptHandler;
     TWISPI0 => twim::InterruptHandler<TWISPI0>;
     EGU0_SWI0 => mpsl::LowPrioInterruptHandler;
     CLOCK_POWER => mpsl::ClockInterruptHandler, usb::vbus_detect::InterruptHandler;
@@ -93,6 +98,24 @@ async fn main(spawner: Spawner) {
         ResolutionPhase::new(1, false),
         1,
     );
+    // Match the left controller. RMK forwards BatteryStatus over the split link.
+    interrupt::SAADC.set_priority(interrupt::Priority::P3);
+    let adc = saadc::Saadc::new(
+        p.SAADC,
+        Irqs,
+        saadc::Config::default(),
+        [saadc::ChannelConfig::single_ended(saadc::VddhDiv5Input)],
+    );
+    adc.calibrate().await;
+    let mut battery = NrfAdc::new(
+        adc,
+        [AnalogEventType::Battery],
+        [0],
+        Duration::from_secs(30),
+        None,
+    );
+    let mut battery_processor = BatteryProcessor::new(1, 5);
+
     let mut reset = Output::new(p.P0_20, Level::Low, OutputDrive::Standard);
     Timer::after_millis(2).await;
     reset.set_high();
@@ -115,7 +138,7 @@ async fn main(spawner: Spawner) {
         ..DeviceConfig::default()
     };
     join3(
-        run_all!(storage, matrix, encoder, pad, watchdog),
+        run_all!(storage, matrix, encoder, pad, battery, battery_processor, watchdog),
         run_rmk_split_peripheral(0, controller, radio::address(0x72)),
         run_peripheral_usb(driver, usb_config),
     )

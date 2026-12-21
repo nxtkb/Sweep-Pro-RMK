@@ -7,7 +7,7 @@ use rmk::types::action::TouchGesture::{Tap, ThreeFingerTap, TwoFingerTap};
 pub const BANKS: [[Action; 3]; 3] = [
     [Action::Left, Action::Right, Action::Lookup],
     [Action::Up, Action::Down, Action::SwipeLeft],
-    [Action::SwipeRight, Action::Close, Action::Edge],
+    [Action::SwipeRight, Action::ThreeHold, Action::Edge],
 ];
 #[allow(dead_code)]
 pub fn source(action: Action) -> KeyboardEventSource {

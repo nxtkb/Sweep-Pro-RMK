@@ -548,7 +548,7 @@ async fn run_usb_logger<D: Driver<'static>>(logger_class: CdcAcmClass<'static, D
     // Add a usb logger with log filter set to `Trace` to catch all logs.
     // The log level itself is set via the `max_level_*` feature of the log crate.
     let logger_fut =
-        ::embassy_usb_logger::with_custom_style!(1024, log::LevelFilter::Trace, logger_class, |record, writer| {
+        ::embassy_usb_logger::with_custom_style!(4096, log::LevelFilter::Trace, logger_class, |record, writer| {
             use core::fmt::Write;
             let ms = embassy_time::Instant::now().as_millis();
             let _ = write!(writer, "[{:>8}ms {:5}] {}\r\n", ms, record.level(), record.args());

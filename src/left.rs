@@ -2,6 +2,7 @@
 #![no_main]
 
 mod epd;
+mod epd_health;
 mod gesture_guard;
 mod gesture_map;
 mod ink;
@@ -174,6 +175,7 @@ async fn main(spawner: Spawner) {
         &positions,
     )
     .await;
+    let mut auto_mouse = rmk::AutoMouseLayerRunner::new(&keymap);
     let mut keyboard = Keyboard::new(&keymap);
     let mut guard = gesture_guard::GestureGuard;
     let unit = ScrollAxis {
@@ -228,6 +230,7 @@ async fn main(spawner: Spawner) {
         ble,
         keyboard,
         pointing,
+        auto_mouse,
         guard,
         watchdog
     )

@@ -164,6 +164,7 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
             // Use select_biased_with_feature to handle feature-gated subscriber arms
             let next_event_to_peri = async {
                 crate::select_biased_with_feature! {
+                    id = super::pad_trace::COMMAND.wait().fuse() => SplitMessage::TraceLease(id),
                     _ = super::pad::SEND.wait().fuse() => SplitMessage::Pad(super::pad::params()),
                     e = indicator_sub.next_event().fuse() => SplitMessage::KeyboardIndicator(e.0.into_bits()),
                     e = layer_sub.next_event().fuse() => SplitMessage::Layer(e.0),
@@ -239,6 +240,8 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
             },
             // Non-key events are drop-on-full to keep the split read loop responsive.
             SplitMessage::Pointing(e) => { if super::pad::allow_motion(){publish_event(e)} },
+            SplitMessage::TraceAck(id) => super::pad_trace::ack(id),
+            SplitMessage::TraceData(f) => super::pad_trace::receive(f),
             SplitMessage::PadAck(p) => super::pad::confirm(Some(p)),
             SplitMessage::PadHealth(status) => super::pad::receive_health(status),
             SplitMessage::BatteryStatus(state) => crate::state::set_peripheral_battery(self.id, state.0),

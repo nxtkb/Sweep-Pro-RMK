@@ -1,4 +1,6 @@
 [rmk]
+max_combos = 32
+max_auto_mouse_layers = 1
 num_ble_profiles = 5
 num_split_peripherals = 1
 debounce_time = 5
@@ -33,3 +35,6 @@ map = """
 (2,0) (2,1) (2,2) (2,3) (2,4) (2,5) (2,6) (2,7) (2,8) (2,9)
 [2] (3,2) (3,3) (3,4) (3,5) (3,6)
 """
+
+[event.layer_change]
+subs = 3

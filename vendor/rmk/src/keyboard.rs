@@ -311,6 +311,8 @@ impl<'a> Keyboard<'a> {
         // Capture the event time once per event and thread it through.
         let event_time = Instant::now();
 
+        #[cfg(feature="split")]
+        self.keymap.sweep_key(event, event_time.as_millis());
         // Process key
         let key_action = &self.keymap.get_action_with_layer_cache(event);
 
