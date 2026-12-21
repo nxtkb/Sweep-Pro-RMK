@@ -126,15 +126,21 @@ impl Screen {
                 }
             }
             // Absolute deadline includes the time spent refreshing the panel.
-            // No clock wakeups on other pages or before the first USB sync.
-            let minute = async {
+            // Includes sensor status expiry when the trackpad page is visible.
+            let due = async {
                 match deadline {
                     Some(ms) => Timer::at(embassy_time::Instant::from_millis(ms)).await,
                     None => core::future::pending::<()>().await,
                 }
             };
-            if let embassy_futures::select::Either3::First(latest) =
-                embassy_futures::select::select3(NEXT.wait(), crate::ink::CHANGED.wait(), minute).await {
+            if let Either4::First(latest) =
+                select4(
+                    NEXT.wait(),
+                    crate::ink::CHANGED.wait(),
+                    due,
+                    rmk::split::pad::DISPLAY.wait(),
+                ).await
+            {
                 state = latest;
             }
         }

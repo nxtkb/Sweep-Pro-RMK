@@ -37,12 +37,14 @@ struct State {
     held: [KeyAction; 14],
     suppress_until: u64,
     ack: Option<[u8; 16]>,
+    remote: health::Remote,
 }
 static STATE: Mutex<RawMutex, RefCell<State>> = Mutex::new(RefCell::new(State {
     conf: DEFAULT,
     held: [KeyAction::No; 14],
     suppress_until: 0,
     ack: None,
+    remote: health::Remote { linked: false, report: None },
 }));
 pub static SEND: Signal<RawMutex, ()> = Signal::new();
 pub fn get() -> Config {
@@ -68,6 +70,7 @@ pub fn apply(c: Config) {
         }
         s.conf = c;
     });
+    DISPLAY.signal(());
     SEND.signal(());
 }
 pub static CHANGED: Signal<RawMutex, ()> = Signal::new();
@@ -88,10 +91,12 @@ pub(super) fn receive(p: [u8; 16]) -> bool {
 }
 pub(super) fn confirm(p: Option<[u8; 16]>) {
     STATE.lock(|s| s.borrow_mut().ack = p);
+    DISPLAY.signal(());
 }
 pub(super) struct Link;
 impl Drop for Link {
     fn drop(&mut self) {
+        STATE.lock(|s| s.borrow_mut().remote = health::Remote::default());
         confirm(None)
     }
 }
@@ -182,3 +187,46 @@ fn binding(c: &Config, i: usize) -> KeyAction {
 }
 
 pub static TX_MOTION:core::sync::atomic::AtomicU32=core::sync::atomic::AtomicU32::new(0);
+
+#[path = "health.rs"]
+mod health;
+
+use core::sync::atomic::{AtomicU8, Ordering};
+static SENSOR: AtomicU8 = AtomicU8::new(0);
+pub(super) static REPORT: Signal<RawMutex, ()> = Signal::new();
+pub static DISPLAY: Signal<RawMutex, ()> = Signal::new();
+
+pub fn report_sensor(status: u8) {
+    SENSOR.store(status, Ordering::Relaxed);
+    REPORT.signal(());
+}
+pub(super) fn sensor() -> u8 {
+    SENSOR.load(Ordering::Relaxed)
+}
+pub(super) fn start_link() {
+    STATE.lock(|s| {
+        let mut s = s.borrow_mut();
+        s.remote = health::Remote { linked: true, report: None };
+        s.ack = None;
+    });
+    DISPLAY.signal(());
+}
+pub(super) fn receive_health(status: u8) {
+    if !matches!(status, 0 | 1 | 3) { return; }
+    let at = now();
+    let changed = STATE.lock(|s| {
+        let mut s = s.borrow_mut();
+        let previous = s.remote.report.replace((status, at));
+        previous.is_none_or(|(old, then)| old != status || at >= then + health::EXPIRE_MS)
+    });
+    if changed { DISPLAY.signal(()); }
+}
+pub fn display() -> (Config, u8, Option<u64>) {
+    let at = now();
+    STATE.lock(|s| {
+        let s = s.borrow();
+        let synced = s.ack.is_some_and(|a| a == s.conf[..16]);
+        let (code, expiry) = s.remote.status(s.conf[0] & 1 != 0, synced, at);
+        (s.conf, code, expiry)
+    })
+}

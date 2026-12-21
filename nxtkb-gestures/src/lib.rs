@@ -77,16 +77,17 @@ impl Edge {
     fn consume(&mut self, now: u64, [a, b]: [Point; 2], width: i32) -> bool {
         match *self {
             Edge::Idle
-                if a.0.max(b.0) >= WIDTH - WIDTH * width / 100
-                    && (a.0 + b.0) / 2 >= WIDTH - WIDTH * (width + 8) / 100 =>
+                if a.0.min(b.0) <= WIDTH * width / 100
+                    && (a.0 + b.0) / 2 <= WIDTH * (width + 8) / 100 =>
             {
                 *self = Self::Watch(now, [a, b]);
                 true
             }
             Edge::Armed => true,
             Edge::Watch(time, [p, q]) => {
-                let u = p.delta(a);
-                let v = q.delta(b);
+                // After rotation, inward travel from the left is positive X.
+                let u = a.delta(p);
+                let v = b.delta(q);
                 let x = (u.0 + v.0) / 2;
                 let y = ((u.1 + v.1) / 2).abs();
                 let slop = WIDTH / 32;

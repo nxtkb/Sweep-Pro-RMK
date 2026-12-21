@@ -7,6 +7,8 @@ use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use nrf_mpsl::Flash;
 use rmk::{RawMutex, core_traits::Runnable};
 
+#[path = "ink_trackpad.rs"]
+mod trackpad;
 #[path = "ink_clock.rs"]
 mod clock;
 #[path = "ink_typing.rs"]
@@ -42,6 +44,12 @@ pub fn advance() {
 
 pub fn draw(out: &mut Frame, state: VisualState) -> Option<u64> {
     let book = ACTIVE.try_lock().unwrap();
+    if let Some((layout, template)) = book.trackpad_template() {
+        let (config, health, expiry) = rmk::split::pad::display();
+        out.0.copy_from_slice(template);
+        trackpad::draw(&mut out.0, layout, &config, health);
+        return expiry;
+    }
     if let Some((layout, template)) = book.typing_template() {
         let (now, local) = timing();
         let (values, next) = TYPING.try_lock().unwrap().snapshot(now, local);
@@ -124,6 +132,16 @@ impl Upload {
         self.received += data.len();
         true
     }
+}
+
+// Separate staging keeps partial wireless updates out of USB book uploads.
+pub fn monitor(packet: &[u8]) -> Option<[u8; 4]> {
+    use crate::ink_wire::Receiver;
+    static RX: Mutex<RawMutex, Receiver> = Mutex::new(Receiver::new());
+    let mut book = ACTIVE.try_lock().ok()?;
+    let (reply, changed) = RX.try_lock().ok()?.accept(&mut book, packet)?;
+    if changed { CHANGED.signal(()); }
+    Some(reply)
 }
 
 pub struct Control;

@@ -34,6 +34,7 @@ pub fn valid(data: &[u8]) -> bool {
         && data.len() == 4 + data[0] as usize * PAGE
         && data[4..].chunks_exact(PAGE).filter(|p| p[0] == 2).count() <= 1
         && data[4..].chunks_exact(PAGE).filter(|p| p[0] == 4).count() <= 1
+        && data[4..].chunks_exact(PAGE).filter(|p| p[0] == 5).count() <= 1
         && (data[2..4] == [0, 0]
             || ((1..=4).contains(&data[2])
                 && (1..=6).contains(&data[3])
@@ -47,7 +48,7 @@ pub fn valid(data: &[u8]) -> bool {
                     .any(|page| page[3] == 0xa1 && page[0] == 0 && page[1] <= 1)))
         && data[4..].chunks_exact(PAGE).all(|page| {
             page[0] == 0
-                || (page[0] == 4 && page[1] == 1 && page[2] < 3 && page[3..16] == [0; 13])
+                || (matches!(page[0], 4 | 5) && page[1] == 1 && page[2] < 3 && page[3..16] == [0; 13])
                 || (page[0] == 2 && page[1] == 1 && page[2..16] == [0; 14])
                 || (page[0] == 1 && page[1] < 64 && page[3] <= 1 && valid_layout(page, &TILES))
                 || (page[0] == 3 && page[3] == 0 && valid_layout(page, &HOME))
@@ -82,6 +83,11 @@ impl Book {
         self.live = false;
         self.bytes[..data.len()].copy_from_slice(data);
         self.current = data[1] as usize;
+    }
+    pub fn trackpad_template(&self) -> Option<(u8, &[u8])> {
+        let start = 4 + PAGE * self.current;
+        (self.bytes[0] != 0 && self.bytes[start] == 5)
+            .then(|| (self.bytes[start + 2], &self.bytes[start + 16..start + PAGE]))
     }
     pub fn typing_template(&self) -> Option<(u8, &[u8])> {
         let start = 4 + PAGE * self.current;
@@ -167,6 +173,25 @@ impl Book {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pad_layout_version_bounds_and_uniqueness() {
+        let mut data = [0; 4 + 2*PAGE];
+        data[..2].copy_from_slice(&[2,1]);
+        data[4+PAGE..7+PAGE].copy_from_slice(&[5,1,2]);
+        assert!(valid(&data));
+        let mut book = Book::new();
+        book.load(&data);
+        assert_eq!(book.trackpad_template().unwrap().0,2);
+        assert!(book.advance());
+        assert!(book.trackpad_template().is_none());
+        for header in [[5,0,2,0], [5,1,3,0], [5,1,0,1]] {
+            data[4+PAGE..8+PAGE].copy_from_slice(&header);
+            assert!(!valid(&data));
+        }
+        data[4+PAGE..8+PAGE].copy_from_slice(&[5,1,0,0]);
+        data[4..6].copy_from_slice(&[5,1]);
+        assert!(!valid(&data));
+    }
     #[test]
     fn five_pages_with_live_typing_and_ai() {
         let mut data = [0; 4 + 5 * PAGE];

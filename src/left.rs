@@ -6,6 +6,7 @@ mod gesture_guard;
 mod gesture_map;
 mod ink;
 mod ink_book;
+mod ink_wire;
 mod keymap;
 mod pad_store;
 mod radio;
@@ -192,7 +193,7 @@ async fn main(spawner: Spawner) {
     );
     // The right half applies cursor gain only to ordinary movement.
     pointing.set_pointing_mode(PointingMode::Cursor(CursorConfig::default()));
-    let host_service = rmk::host::HostService::new(&keymap, &config);
+    let host_service = rmk::host::HostService::new(&keymap, &config).with_monitor(ink::monitor);
     let mut builder = UsbTransport::builder(driver, config.device_config.clone());
     static INK_USB: static_cell::StaticCell<ink::Control> = static_cell::StaticCell::new();
     builder.usb_builder().handler(INK_USB.init(ink::Control));

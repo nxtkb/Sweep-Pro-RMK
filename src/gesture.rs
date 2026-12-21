@@ -25,10 +25,36 @@ static MICRO: AtomicU32 = AtomicU32::new(0);
 static MAX_STEP: AtomicU32 = AtomicU32::new(0);
 static ATI: AtomicU32 = AtomicU32::new(0);
 static PHASE: AtomicU32 = AtomicU32::new(0);
+// Keep the watchdog independent of TWIM futures, even if a transfer stalls.
+use crate::pad_health::{Health, CHECKING};
+use embassy_sync::blocking_mutex::Mutex;
+use core::cell::RefCell;
+static HEALTH: Mutex<rmk::RawMutex, RefCell<Health>> =
+    Mutex::new(RefCell::new(Health { failures: 0, state: CHECKING, last_good: 0 }));
+
+fn healthy() {
+    HEALTH.lock(|h| h.borrow_mut().good(Instant::now().as_millis()));
+}
+fn failed() {
+    HEALTH.lock(|h| h.borrow_mut().fail());
+}
+
 async fn watch() {
+    let mut previous = CHECKING;
+    let mut last_report = 0;
     log::info!("TPS R9 diagnostics");
     loop {
         Timer::after_millis(1000).await;
+        let now = Instant::now().as_millis();
+        let status = HEALTH.lock(|h| h.borrow().report(now));
+        if status != previous || now - last_report >= 15_000 {
+            rmk::split::pad::report_sensor(status);
+            if previous != status {
+                log::info!("TPS health={} (0 checking, 1 ok, 3 error)", status);
+            }
+            previous = status;
+            last_report = now;
+        }
         let [frames, one, delta, invalid, blocked, moves, out, wait, gap] =
             core::array::from_fn(|i| STATS[i].swap(0, Relaxed));
         if invalid > 0 {
@@ -93,9 +119,8 @@ pub struct Pad<I, R> {
     pub ready: R,
 }
 impl<I: I2c, R: Wait> Pad<I, R> {
-    async fn setup(&mut self) -> Result<Sensor, ()> {
+    async fn product(&mut self) -> Result<[u8; 4], ()> {
         let mut id = [0; 4];
-        let mut res = [0; 4];
         // A sleeping module may NAK the first forced window.
         for retry in 0..3 {
             if self.bus.write_read(ADDR, &[0, 0], &mut id).await.is_ok() {
@@ -106,6 +131,22 @@ impl<I: I2c, R: Wait> Pad<I, R> {
             }
             Timer::after_micros(200).await;
         }
+        Ok(id)
+    }
+
+    // Probe only between scans, without consuming gesture or motion registers.
+    async fn probe(&mut self) -> Result<(), ()> {
+        let id = self.product().await?;
+        Sensor::detect(id, [0; 4]).ok_or(())?;
+        let mut enabled = [0; 2];
+        self.bus.write_read(ADDR, &[6, 0xb7], &mut enabled).await.map_err(|_| ())?;
+        if enabled != [3, 3] { return Err(()); }
+        self.bus.write(ADDR, &END).await.map_err(|_| ())
+    }
+
+    async fn setup(&mut self) -> Result<Sensor, ()> {
+        let id = self.product().await?;
+        let mut res = [0; 4];
         self.bus
             .write_read(ADDR, &[6, 0x6e], &mut res)
             .await
@@ -173,11 +214,16 @@ impl<I: I2c, R: Wait> Pad<I, R> {
             PHASE.store(0, Relaxed);
             let Ok(mut sensor) = self.setup().await else {
                 let _ = self.bus.write(ADDR, &END).await;
+                failed();
                 log::warn!("TPS setup failed, retry");
                 Timer::after_secs(1).await;
                 continue;
             };
 
+            // After a reset, require a real scan or independent readback before clearing an error.
+            if HEALTH.lock(|h| h.borrow().failures == 0) {
+                healthy();
+            }
             let mut prior = None;
             let mut packet = [0; PACKET];
             let mut pending = None;
@@ -246,6 +292,19 @@ impl<I: I2c, R: Wait> Pad<I, R> {
                     if active {
                         STATS[7].fetch_add(1, Relaxed);
                     }
+                    let at = Instant::now().as_millis();
+                    if HEALTH.lock(|h| h.borrow().needs_probe(at)) {
+                        if self.probe().await.is_err() {
+                            failed();
+                            let _ = self.bus.write(ADDR, &END).await;
+                            if let Some(out) = logic.cancel() {
+                                outputs.send(out).await;
+                            }
+                            Timer::after_millis(100).await;
+                            break;
+                        }
+                        healthy();
+                    }
                     if !active && !idle && now - last >= timeout {
                         // Slow IQS5xx idle scans only. Preserve the active scan period.
                         idle = self.interval(120 - c[14]).await.is_ok();
@@ -255,6 +314,7 @@ impl<I: I2c, R: Wait> Pad<I, R> {
                 PHASE.store(2, Relaxed);
                 let io_error = ready.unwrap().is_err() || self.scan(&mut packet).await.is_err();
                 if io_error || packet[3] & 0x80 != 0 {
+                    failed();
                     log::warn!(
                         "TPS reinitialize io_error={} system={:#x}",
                         io_error,
@@ -269,6 +329,7 @@ impl<I: I2c, R: Wait> Pad<I, R> {
                     Timer::after_millis(10).await;
                     break;
                 }
+                healthy();
                 let frame = sensor.decode(&packet);
                 let prev: Option<(usize, u16, u16)> = prior.take();
                 if packet[5] == 1 && !frame.invalid {

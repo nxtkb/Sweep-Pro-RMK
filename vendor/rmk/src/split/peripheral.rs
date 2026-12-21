@@ -113,6 +113,7 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                     e = key_sub.next_message_pure().fuse() => SplitMessage::Key(e),
                     e = pointing_sub.next_message_pure().fuse() => SplitMessage::Pointing(e),
                     e = battery_sub.next_event().fuse() => SplitMessage::BatteryStatus(e),
+                    _ = super::pad::REPORT.wait().fuse() => SplitMessage::PadHealth(super::pad::sensor()),
                 }
             };
 
@@ -121,7 +122,10 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                     // Process split messages from the central
                     Ok(split_message) => match split_message {
                         SplitMessage::Pad(p) => {
-                            if super::pad::receive(p) { self.split_driver.write(&SplitMessage::PadAck(p)).await.ok(); }
+                            if super::pad::receive(p) {
+                                self.split_driver.write(&SplitMessage::PadAck(p)).await.ok();
+                                super::pad::REPORT.signal(());
+                            }
                         }
                         SplitMessage::ConnectionStatus(status) => {
                             trace!("Received central connection status: {:?}", status);

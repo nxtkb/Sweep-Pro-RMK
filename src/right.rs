@@ -3,6 +3,7 @@
 
 mod gesture;
 mod gesture_map;
+mod pad_health;
 mod radio;
 
 use embassy_executor::Spawner;

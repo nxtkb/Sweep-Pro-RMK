@@ -235,23 +235,39 @@ fn scroll_signed_packet_and_axis_carry() {
 #[test]
 fn edge_consumes_scroll_and_only_reports_on_last_lift() {
     let mut g = Gestures::default();
-    assert_eq!(g.update(0, two(1800, 700)), None);
-    assert_eq!(g.update(40, scroll(two(1450, 700), -350, 0)), None);
-    assert_eq!(g.update(65, one(1450)), None);
+    assert_eq!(g.update(0, two(48, 700)), None);
+    assert_eq!(g.update(40, scroll(two(398, 700), 350, 0)), None);
+    assert_eq!(g.update(65, one(398)), None);
     assert_eq!(g.update(70, lift(false)), Some(Click(Edge)));
     assert_eq!(g.update(80, up()), None)
 }
 #[test]
 fn edge_timeout_vertical_motion_and_central_scroll() {
-    for (x, y, t) in [(1800, 900, 60), (1800, 700, 451), (1100, 700, 50)] {
+    for (x, y, t) in [(48, 900, 60), (48, 700, 451), (1100, 700, 50)] {
         let mut g = Gestures::default();
         g.update(0, two(x, 700));
         let out = g.update(
             t,
-            scroll(two(x - if y == 900 { 0 } else { 350 }, y), -64, 0),
+            scroll(two(x + if y == 900 { 0 } else { 350 }, y), 64, 0),
         );
-        assert_eq!(out, Some(Scroll(-2, 0)));
+        assert_eq!(out, Some(Scroll(2, 0)));
         assert_eq!(g.update(t + 10, up()), None)
+    }
+}
+#[test]
+fn right_edge_swipe_is_ordinary_scroll() {
+    let mut g = Gestures::default();
+    g.update(0, two(1800, 700));
+    assert_eq!(g.update(40, scroll(two(1450, 700), -64, 0)), Some(Scroll(-2, 0)));
+    assert_eq!(g.update(70, up()), None);
+}
+#[test]
+fn left_edge_requires_inward_motion_and_accepts_either_slot_order() {
+    for dx in [-30, 350] {
+        let mut g = Gestures::default();
+        g.update(0, f(&[(248, 700), (48, 950)]));
+        g.update(50, f(&[(248 + dx, 700), (48 + dx, 950)]));
+        assert_eq!(g.update(80, up()), (dx > 0).then_some(Click(Edge)));
     }
 }
 #[test]

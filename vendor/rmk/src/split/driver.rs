@@ -144,7 +144,7 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
         let mut dfu_sub = DfuCmdEvent::subscriber();
 
         let _pad_link = super::pad::Link;
-        super::pad::confirm(None);
+        super::pad::start_link();
         // Send the current state when the session starts.
         for message in [
             SplitMessage::ConnectionStatus(crate::state::current_connection_status()),
@@ -240,6 +240,7 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
             // Non-key events are drop-on-full to keep the split read loop responsive.
             SplitMessage::Pointing(e) => { if super::pad::allow_motion(){publish_event(e)} },
             SplitMessage::PadAck(p) => super::pad::confirm(Some(p)),
+            SplitMessage::PadHealth(status) => super::pad::receive_health(status),
             SplitMessage::BatteryStatus(state) => crate::state::set_peripheral_battery(self.id, state.0),
             #[cfg(feature = "dfu_split")]
             SplitMessage::FirmwareHashResponse(hash) => {

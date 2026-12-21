@@ -106,6 +106,7 @@ pub(crate) enum SplitMessage {
     SystemReset,
     Pad([u8;16]),
     PadAck([u8;16]),
+    PadHealth(u8),
 }
 
 // -----------------------------------------------------------------------

@@ -11,9 +11,9 @@ use rmk::split::pad::{self, Config};
 const SLOT: u32 = 4096;
 static STATUS: AtomicU8 = AtomicU8::new(2);
 static COMMIT: Signal<RawMutex, ()> = Signal::new();
-fn packet(header: u32, c: Config) -> [u8; 60] {
+fn packet(magic: &[u8; 4], header: u32, c: Config) -> [u8; 60] {
     let mut b = [0; 60];
-    b[..4].copy_from_slice(b"TPD1");
+    b[..4].copy_from_slice(magic);
     b[4..8].copy_from_slice(&header.to_le_bytes());
     b[8..56].copy_from_slice(&c);
     let sum = crc(&b[..56]);
@@ -33,11 +33,10 @@ fn ours(req: Request) -> bool {
         && req.recipient == Recipient::Device
         && req.request == 0xb6
         && req.index == 0x584e
-        && req.value == 0
 }
 impl embassy_usb::device::Handler for Control {
     fn control_out(&mut self, req: Request, data: &[u8]) -> Option<OutResponse> {
-        if !ours(req) {
+        if !ours(req) || req.value != 0 {
             return None;
         }
         let Some((0x3000, c)) = decode(data) else {
@@ -52,10 +51,16 @@ impl embassy_usb::device::Handler for Control {
         if !ours(req) || buf.len() < 60 || req.length != 60 {
             return None;
         }
-        buf[..60].copy_from_slice(&packet(
-            0x3000 + STATUS.load(Relaxed) as u32 + pad::synced() as u32,
-            pad::get(),
-        ));
+        let flags = STATUS.load(Relaxed) as u32 + pad::synced() as u32;
+        let bytes = match req.value {
+            0 => packet(b"TPD1", 0x3000 + flags, pad::get()),
+            1 => {
+                let (config, health, _) = pad::display();
+                packet(b"TPH1", 0x3000 + flags + ((health as u32) << 16), config)
+            }
+            _ => return Some(InResponse::Rejected),
+        };
+        buf[..60].copy_from_slice(&bytes);
         Some(InResponse::Accepted(&buf[..60]))
     }
 }
@@ -94,7 +99,7 @@ impl<'a> Store<'a> {
             return false;
         };
         let addr = (n % 2) * SLOT;
-        let b = packet(n, c);
+        let b = packet(b"TPD1", n, c);
         let mut check = [0; 60];
         if self.flash.erase(addr, addr + SLOT).await.is_err()
             || self.flash.write(addr, &b).await.is_err()

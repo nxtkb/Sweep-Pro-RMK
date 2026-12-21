@@ -31,6 +31,7 @@ pub struct RynkService<'a> {
     device: DeviceConfig<'static>,
     /// Policy copied into each connection's authorization gate.
     lock_config: LockConfig,
+    monitor: Option<fn(&[u8]) -> Option<[u8; 4]>>,
 }
 
 impl<'a> RynkService<'a> {
@@ -42,7 +43,14 @@ impl<'a> RynkService<'a> {
             ctx,
             device: config.device_config.clone(),
             lock_config: config.lock_config,
+            monitor: None,
         }
+    }
+
+    /// Optional vendor endpoint for volatile AI Monitor pixels, never flash writes.
+    pub fn with_monitor(mut self, callback: fn(&[u8]) -> Option<[u8; 4]>) -> Self {
+        self.monitor = Some(callback);
+        self
     }
 
     /// Whether `cmd` needs a storage write to persist its effect.
@@ -141,6 +149,15 @@ impl<'a> RynkService<'a> {
 
             Cmd::GetLayout => serve::<command::GetLayout, _>(self, msg).await,
 
+            cmd if cmd.raw() == 0x584e => {
+                let reply = self.monitor.ok_or(RynkError::UnknownCmd).and_then(|handle| {
+                    let (chunk, rest) = postcard::take_from_bytes::<&[u8]>(msg.payload())
+                        .map_err(|_| RynkError::Malformed)?;
+                    if !rest.is_empty() { return Err(RynkError::Malformed); }
+                    handle(chunk).ok_or(RynkError::Invalid)
+                });
+                reply.and_then(|ack| msg.encode_response(&ack))
+            }
             _ => Err(RynkError::UnknownCmd),
         };
         match result {
