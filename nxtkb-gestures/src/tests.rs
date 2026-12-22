@@ -2459,65 +2459,24 @@ fn r37_rejoins_distinguish_short_rebase_and_final_lift() {
     }
 }
 
-fn dragging_three() -> Gestures {
-    let mut g = Gestures::default();
-    assert_eq!(g.with_three_drag(0,three(800,800,250),&CFG),None);
-    assert_eq!(g.with_three_drag(30,three(850,800,250),&CFG),Some(DragStart(0,0)));
-    g
-}
 #[test]
-fn r40_drag_move_stop_reverse_lift_and_retouch() {
-    let mut g=dragging_three();
-    assert_eq!(g.with_three_drag(45,three(860,804,250),&CFG),Some(Move(10,4)));
-    assert_eq!(g.poll_hold(550),None);
-    assert_eq!(g.with_three_drag(600,three(860,804,250),&CFG),None);
-    assert_eq!(g.with_three_drag(610,three(855,801,250),&CFG),Some(Move(-5,-3)));
-    assert_eq!(g.with_three_drag(640,up(),&CFG),Some(Release));
-    assert_eq!(g.with_three_drag(650,up(),&CFG),None);
-    assert_eq!(g.with_three_drag(850,one(500),&CFG),None);
-    assert_eq!(g.with_three_drag(940,up(),&CFG),Some(Click(Left)));
-}
-#[test]
-fn r40_three_hold_and_one_unstable_finger_do_not_drag() {
-    let mut g=Gestures::default();
-    g.with_three_drag(0,three(800,800,250),&CFG);
-    let mut s=three(800,800,250);
-    s.slots[0]=Some(Point(610,550));
-    assert_eq!(g.with_three_drag(80,s,&CFG),None);
-    assert_eq!(g.with_three_drag(100,three(810,805,250),&CFG),None);
-    assert_eq!(g.poll_hold(449),None);
-    assert_eq!(g.poll_hold(450),Some(Click(ThreeHold)));
-    assert_eq!(g.with_three_drag(500,three(960,805,250),&CFG),None);
-    assert_eq!(g.with_three_drag(520,up(),&CFG),None);
-}
-#[test]
-fn r40_release_on_timeout_cancel_invalid_and_lift_even_with_lock() {
-    for i in 0..6 {
-        let mut g=dragging_three();
-        let mut c=CFG;
-        c[0]|=8;
-        let out=match i {
-            0=>g.cancel(),
-            1=>g.with_three_drag(40,Frame{invalid:true,..up()},&c),
-            2=>g.with_three_drag(40,one(600),&c),
-            3=>g.with_three_drag(40,up(),&c),
-            4=>{ c[0]=0; g.with_three_drag(40,three(900,800,250),&c) }
-            _=>{
-                assert_eq!(g.with_three_drag(40,two(800,800),&c),None);
-                assert_eq!(g.hold_deadline(),Some(105));
-                assert_eq!(g.poll_hold(104),None);
-                g.poll_hold(105)
+fn swipes_never_press_mouse_even_after_a_short_pause() {
+    for (dx, dy, action) in [
+        (-50, 0, SwipeLeft),
+        (50, 0, SwipeRight),
+        (0, -50, Up),
+        (0, 50, Down),
+    ] {
+        for pause in [0, 250] {
+            let mut g = Gestures::default();
+            assert_eq!(g.tuned(0, three(800, 800, 250), &CFG), None);
+            assert_eq!(g.poll_hold(pause), None);
+            for i in 1..=3 {
+                let f = three(800 + i * dx, 800 + i * dy, 250);
+                assert_eq!(g.tuned(pause + 30 * i as u64, f, &CFG), None);
             }
-        };
-        assert_eq!(out,Some(Release));
-        assert_eq!(g.with_three_drag(600,up(),&CFG),None);
+            assert_eq!(g.tuned(pause + 110, up(), &CFG), Some(Click(action)));
+            assert_eq!(g.tuned(pause + 120, up(), &CFG), None);
+        }
     }
-}
-#[test]
-fn r40_brief_contact_merge_rebases_without_jump() {
-    let mut g=dragging_three();
-    assert_eq!(g.with_three_drag(50,two(700,700),&CFG),None);
-    assert_eq!(g.with_three_drag(70,three(970,920,250),&CFG),None);
-    assert_eq!(g.with_three_drag(80,three(980,920,250),&CFG),Some(Move(10,0)));
-    assert_eq!(g.with_three_drag(100,up(),&CFG),Some(Release));
 }

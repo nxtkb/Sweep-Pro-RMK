@@ -74,13 +74,13 @@ static SPLIT: Mutex<rmk::RawMutex, core::cell::Cell<SplitReading>> =
 
 fn log_split() {
     match SPLIT.lock(|s| s.get()) {
-        SplitReading::Pending => log::info!("R40-Drag split reg=0x066B setup_pending"),
-        SplitReading::ReadError(id) => log::warn!("R40-Drag split reg=0x066B product={} read_error", id),
+        SplitReading::Pending => log::info!("R41-Swipe split reg=0x066B setup_pending"),
+        SplitReading::ReadError(id) => log::warn!("R41-Swipe split reg=0x066B product={} read_error", id),
         SplitReading::Value(id, v) if v != SPLIT_FACTOR => log::warn!(
-            "R40-Drag split reg=0x066B product={} factor={} expected={} mismatch", id, v, SPLIT_FACTOR
+            "R41-Swipe split reg=0x066B product={} factor={} expected={} mismatch", id, v, SPLIT_FACTOR
         ),
         SplitReading::Value(id, v) => log::info!(
-            "R40-Drag split reg=0x066B product={} factor={} hex=0x{:02X} source=setup verified", id, v, v
+            "R41-Swipe split reg=0x066B product={} factor={} hex=0x{:02X} source=setup verified", id, v, v
         ),
     }
 }
@@ -94,14 +94,14 @@ async fn watch() {
     let mut previous = CHECKING;
     let mut last_report = 0;
     let mut split_ticks = 0;
-    log::info!("TPS R40-Drag Finger Split diagnostics");
+    log::info!("TPS R41-Swipe Finger Split diagnostics");
     loop {
         Timer::after_millis(1000).await;
         if split_ticks == 0 {
             log_split();
             let t = TOTALS.lock(|s| s.get());
             log::info!(
-                "R40-Drag totals triple={} up={} down={} gap80={} rebase60={} merge350={} vertical_assisted={} four_plus={}",
+                "R41-Swipe totals triple={} up={} down={} gap80={} rebase60={} merge350={} vertical_assisted={} four_plus={}",
                 t.triple, t.up, t.down, t.gap80, t.rebase60, t.merge350, t.vertical_assisted, t.four_plus
             );
         }
@@ -259,14 +259,14 @@ impl<I: I2c, R: Wait> Pad<I, R> {
         let reading = match result {
             Ok(()) => SplitReading::Value(id[1], factor[0]),
             Err(e) => {
-                log::warn!("R40-Drag split reg=0x066B error={:?}", e);
+                log::warn!("R41-Swipe split reg=0x066B error={:?}", e);
                 SplitReading::ReadError(id[1])
             }
         };
         SPLIT.lock(|s| s.set(reading));
         log_split();
         log::info!(
-            "TPS R40-Drag-Split15 product={} XY={}x{} gesture=03/03",
+            "TPS R41-Swipe-Split15 product={} XY={}x{} gesture=03/03",
             id[1],
             sensor.width,
             sensor.height
@@ -588,7 +588,7 @@ impl<I: I2c, R: Wait> Pad<I, R> {
                 // Release clears the recognizer. Keep the immediately preceding
                 // reasons for that scan, including cancellation on a quiet timer.
                 let before = if trace && !down { Some(logic.diagnostic()) } else { None };
-                let decision = logic.with_three_drag(now, frame, &c);
+                let decision = logic.tuned(now, frame, &c);
                 // Count complete contacts, including APP test mode. Capture the
                 // verdict from before release since tuned() resets the tracker.
                 stats.observe(packet[5], frame.invalid, logic.rejoin_flags());
@@ -602,7 +602,7 @@ impl<I: I2c, R: Wait> Pad<I, R> {
                             s.set(totals);
                         });
                         log::info!(
-                            "R40-Drag contact={} gap80={} rebase60={} merge350={} four_plus={} decision={:?}",
+                            "R41-Swipe contact={} gap80={} rebase60={} merge350={} four_plus={} decision={:?}",
                             contact, summary.gap80, summary.rebase60, merged && split_stats::vertical(decision),
                             summary.four_plus, decision
                         );

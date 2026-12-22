@@ -4,7 +4,6 @@
 //! can consume exactly the same packets as the right half.
 pub mod iqs;
 mod three;
-mod drag3;
 mod vertical;
 mod horizontal;
 pub use vertical::{Coast, Glide};
@@ -306,8 +305,6 @@ enum Hold {
 
 #[derive(Default)]
 pub struct Gestures {
-    drag_mode: bool,
-    drag3: drag3::Drag3,
     hold: Hold,
     stop_reason: &'static str,
     hold_reason: &'static str,
@@ -589,7 +586,6 @@ impl Gestures {
         )
     }
     pub fn hold_deadline(&self) -> Option<u64> {
-        if let Some(t) = self.drag3.gap_until {return Some(t);}
         match self.hold {
             Hold::Tracking { since, .. } => Some(since + HOLD_MS),
             _ => None,
@@ -599,7 +595,6 @@ impl Gestures {
     // A stationary IQS may stop sending frames. The driver also polls this
     // deadline on a quiet bus, without synthesizing a new contact.
     pub fn poll_hold(&mut self, now: u64) -> Option<Output> {
-        if self.drag3.gap_until.is_some_and(|t|now>=t) {return self.stop_with("drag_gap");}
         let Hold::Tracking { since, count, .. } = self.hold else {
             return None;
         };
@@ -632,7 +627,6 @@ impl Gestures {
         // A lift can arrive at the deadline before the timer wakes.
         if !f.invalid
             && c[0] & 1 != 0
-            && self.drag3.gap_until.is_none()
             && n < self.peak
             && let Some(out) = self.poll_hold(now)
         {
@@ -712,7 +706,7 @@ impl Gestures {
         let limit = 4 + c[5] as i32 * 2 / 5;
         let drag = flags & 4 != 0;
         let lock = drag && flags & 8 != 0;
-        if flags & 1 == 0 || (self.locked && !lock) || (self.dragging && !drag && self.drag3.origin.is_none()) {
+        if flags & 1 == 0 || (self.locked && !lock) || (self.dragging && !drag) {
             return self.stop_with("disabled_or_drag_lock");
         }
         if f.invalid {
@@ -727,9 +721,6 @@ impl Gestures {
             for p in f.slots.iter_mut().flatten() {
                 *p = Point(WIDTH - p.1 * WIDTH / HEIGHT, p.0 * HEIGHT / WIDTH)
             }
-        }
-        if self.dragging && self.drag3.origin.is_some() {
-            return self.move_three(now, f.slots, c);
         }
         // A pair can acquire scroll intent before sending a wheel tick.
         // Only defer pair processing if a third contact actually appears.
@@ -832,7 +823,7 @@ impl Gestures {
             let result = if self.dragging {
                 Some(Output::Release)
             } else if self.peak == 3 {
-                if self.drag_mode {None} else {self.triple.finish()}
+                self.triple.finish()
             } else if matches!(self.edge, Edge::Armed) {
                 Some(Output::Click(Action::Edge))
             } else if let Some(report) = self.pair_report(now, &f, c) {
@@ -884,15 +875,7 @@ impl Gestures {
             self.travel = self.travel.saturating_add(max_travel);
         }
         if self.peak == 3 {
-            let out = self.triple.track(now, f.slots, n, c[8] as i32, f.broad);
-            if self.drag_mode {
-                if n != 3 || self.triple.reject_reason == "too_close" {
-                    self.drag3.origin = None;
-                    return None;
-                }
-                return self.begin_three(now, f.slots);
-            }
-            return out;
+            return self.triple.track(now, f.slots, n, c[8] as i32, f.broad);
         }
         let a = points.next()?;
         if self.peak == 1 {
