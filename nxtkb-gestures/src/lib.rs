@@ -705,6 +705,10 @@ impl Gestures {
         let time = u16::from_le_bytes([c[9], c[10]]) as u64;
         let limit = 4 + c[5] as i32 * 2 / 5;
         let drag = flags & 4 != 0;
+        // A pre-R51 central sends zero method bits and expects both triggers.
+        let method = c[1] & 0x18;
+        let hold_drag = drag && method != 0x10;
+        let tap_drag = drag && method != 0x08;
         let lock = drag && flags & 8 != 0;
         if flags & 1 == 0 || (self.locked && !lock) || (self.dragging && !drag) {
             return self.stop_with("disabled_or_drag_lock");
@@ -838,7 +842,7 @@ impl Gestures {
                 None
             };
             *self = Self::default();
-            if result == Some(Output::Click(Action::Left)) {
+            if tap_drag && result == Some(Output::Click(Action::Left)) {
                 self.arm = last.map(|p| (now, p))
             }
             return result;
@@ -1129,7 +1133,7 @@ impl Gestures {
             return None;
         }
         if first
-            && drag
+            && tap_drag
             && let Some((ms, p)) = self.arm.take()
             && now - ms <= 240
             && a.delta(p).travel() <= 240
@@ -1157,11 +1161,11 @@ impl Gestures {
                 Output::Move,
             );
         }
-        if drag && f.hold && !self.motion_only {
+        if hold_drag && f.hold && !self.motion_only {
             self.dragging = true;
             return Some(Output::DragStart(0, 0));
         }
-        if let Some(p) = self.drag_origin {
+        if tap_drag && let Some(p) = self.drag_origin {
             let d = a.delta(p);
             if d.travel() < 16 {
                 return None;

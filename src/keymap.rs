@@ -43,6 +43,11 @@ const fn user(id: u8) -> KeyAction {
     KeyAction::Single(Action::User(id))
 }
 
+#[cfg(target_os = "none")]
+use rmk::ble::host_os::TOGGLE_BASE;
+// The desktop keyboard simulation has no BLE transport.
+#[cfg(not(target_os = "none"))]
+const TOGGLE_BASE: u8 = 30;
 const MUTE: KeyAction = key(H::AudioMute);
 const D_MAC: KeyAction = hrm(H::D, H::LCtrl);
 const F_MAC: KeyAction = hrm(H::F, H::LGui);
@@ -90,8 +95,8 @@ const LEFT_KEYS: [[[KeyAction; COLS]; ROWS]; BUILTIN_LAYERS] = [
     ],
     [
         [T; COLS],
-        [key(H::MouseBtn4), key(H::MouseBtn3), key(H::MouseBtn1),
-         dual(H::MouseBtn2, Action::Key(KeyCode::Hid(H::LGui)), 2), key(H::MouseBtn5)],
+        [key(H::MouseBtn4), key(H::MouseBtn3), key(H::MouseBtn2),
+         dual(H::MouseBtn1, Action::Key(KeyCode::Hid(H::LGui)), 2), key(H::MouseBtn5)],
         [T; COLS],
         [T; COLS],
     ],
@@ -132,7 +137,8 @@ const RIGHT_KEYS: [[[KeyAction; COLS]; ROWS]; BUILTIN_LAYERS] = [
         [MOUSE, T, N, N, N],
     ],
     [
-        [user(2), TOGGLE_OUTPUT, N, MUTE, key(H::MediaPrevTrack)],
+        // Both Tabs + I toggles the base layout for this input session.
+        [user(2), TOGGLE_OUTPUT, user(TOGGLE_BASE), MUTE, key(H::MediaPrevTrack)],
         [user(3), key(H::BrightnessUp), N, key(H::AudioVolUp), key(H::MediaPlayPause)],
         [user(4), key(H::BrightnessDown), N, key(H::AudioVolDown), key(H::MediaNextTrack)],
         [T, T, N, N, N],

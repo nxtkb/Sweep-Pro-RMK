@@ -91,6 +91,9 @@ impl<'a> RynkService<'a> {
     ) -> Result<bool, W::Error> {
         let cmd = msg.header().cmd;
         let result = match cmd {
+            // Read-only NXTKB Device Info V1, via the existing Rynk USB and BLE session.
+            _ if cmd.raw() == 0x5847 => msg.decode_request::<()>()
+                .and_then(|_| msg.encode_response(&NXTKB_DEVICE_INFO)),
             _ if self.requires_unlock(cmd) && !locker.is_unlocked() => Err(RynkError::Locked),
             #[cfg(feature = "_ble")]
             _ if cmd.raw() == 0x5846 => msg.decode_request::<[u8;2]>()
@@ -698,3 +701,10 @@ mod tests {
         );
     }
 }
+
+// Product, routing, hardware flags, pad, display, knobs + matrix switches,
+// display size LE, USB/BLE extensions, mouse layer, build version, reserved.
+const NXTKB_DEVICE_INFO: [u8; 24] = [
+    b'N', b'X', b'D', b'1', 2, if cfg!(feature = "nxtkb-classic") { 1 } else { 2 }, 7, 1, 1, 2, 32, 37,
+    152, 0, 152, 0, 15, 12, 6, 0, 0, 54, 0, 0,
+];

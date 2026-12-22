@@ -17,6 +17,7 @@ features = ["split", "vial", "async_matrix", "_ble"]
 doctest = false
 
 [features]
+nxtkb-classic = []
 default = ["defmt", "storage", "vial", "host_lock", "watchdog"]
 
 ## Enable hardware watchdog support

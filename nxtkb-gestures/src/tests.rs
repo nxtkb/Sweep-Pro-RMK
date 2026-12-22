@@ -2480,3 +2480,50 @@ fn swipes_never_press_mouse_even_after_a_short_pause() {
         }
     }
 }
+
+#[test]
+fn r51_drag_methods_and_lock_are_independent() {
+    // Method zero is the pre-R51 wire format.
+    for (enabled, method, hold, tap) in [
+        (false, 8, false, false),
+        (true, 8, true, false),
+        (true, 16, false, true),
+        (true, 24, true, true),
+        (true, 0, true, true),
+    ] {
+        for lock in [false, true] {
+            let mut c = CFG;
+            c[0] = (c[0] & !12) | (enabled as u8 * 4) | (lock as u8 * 8);
+            c[1] = method | 7;
+            let mut g = Gestures::default();
+            for t in [0, 110] {
+                g.tuned(t, one(500), &c);
+                assert_eq!(g.tuned(t + 60, lift(true), &c), Some(Click(Left)));
+            }
+            for after_tap in [false, true] {
+                let starts = if after_tap { tap } else { hold };
+                let mut g = Gestures::default();
+                if after_tap {
+                    g.tuned(0, one(500), &c);
+                    assert_eq!(g.tuned(60, lift(true), &c), Some(Click(Left)));
+                }
+                g.tuned(120, one(500), &c);
+                let output = if after_tap {
+                    g.tuned(170, Frame { relative: Point(5, 0), ..one(530) }, &c)
+                } else {
+                    g.tuned(610, Frame { hold: true, ..one(500) }, &c)
+                };
+                assert_eq!(matches!(output, Some(DragStart(..))), starts);
+                if after_tap && !starts {
+                    assert_eq!(output, Some(Move(5, 0)));
+                }
+                assert_eq!(g.tuned(700, up(), &c), (starts && !lock).then_some(Release));
+                if starts && lock {
+                    g.tuned(850, one(520), &c);
+                    assert_eq!(g.tuned(900, lift(true), &c), Some(Release));
+                    assert_eq!(g.cancel(), None);
+                }
+            }
+        }
+    }
+}

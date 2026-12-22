@@ -95,7 +95,7 @@ async fn run(os: u8) {
         assert_eq!(map.active_layer(), os);
         motion(Axis::X, -2).await;
         assert_eq!(map.active_layer(), 6);
-        for (i, button) in [8, 4, 1, 2, 16].into_iter().enumerate() {
+        for (i, button) in [8, 4, 2, 1, 16].into_iter().enumerate() {
             key(1, i as u8, true).await;
             if i == 2 {
                 wait(1250).await;
@@ -190,7 +190,7 @@ async fn run(os: u8) {
             key(1, 3, false).await;
             wait(40).await;
         }
-        assert_eq!(reports(), vec![(2, 0, 0), (0, 0, 0), (2, 0, 0), (0, 0, 0)]);
+        assert_eq!(reports(), vec![(1, 0, 0), (0, 0, 0), (1, 0, 0), (0, 0, 0)]);
         wait(800).await;
         key(1, 3, true).await;
         key(1, 3, false).await;

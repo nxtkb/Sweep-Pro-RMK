@@ -16,3 +16,5 @@ rustc --edition 2024 --test tools/trace-test.rs --extern nxtkb_gestures=target/p
 target/pair-tests/trace
 rustc --edition 2024 --test tools/ink-wire-tests.rs -o target/pair-tests/ink_wire
 target/pair-tests/ink_wire
+rustc --edition 2024 --test tools/profile-tests.rs -o target/pair-tests/profiles
+target/pair-tests/profiles

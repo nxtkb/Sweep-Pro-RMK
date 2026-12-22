@@ -19,7 +19,7 @@ bench = false
 
 [features]
 # Standard Sweep Pro display routing. The default build retains U3B.
-sweep-pro-classic = []
+sweep-pro-classic = ["rmk/nxtkb-classic"]
 
 [dependencies]
 embassy-usb = "0.6"

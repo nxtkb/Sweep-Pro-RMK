@@ -239,7 +239,13 @@ impl<T: SplitReader + SplitWriter> PeripheralManager<T> {
                 _ => publish_event_async(e).await,
             },
             // Non-key events are drop-on-full to keep the split read loop responsive.
-            SplitMessage::Pointing(e) => { crate::ble::observe_motion(); if super::pad::allow_motion(){publish_event(e)} },
+            SplitMessage::Pointing(e) => {
+                #[cfg(feature = "_ble")]
+                crate::ble::observe_motion();
+                if super::pad::allow_motion() {
+                    publish_event(e)
+                }
+            }
             SplitMessage::TraceAck(id) => super::pad_trace::ack(id),
             SplitMessage::TraceData(f) => super::pad_trace::receive(f),
             SplitMessage::PadAck(p) => super::pad::confirm(Some(p)),

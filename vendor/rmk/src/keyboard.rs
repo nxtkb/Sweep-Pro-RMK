@@ -73,9 +73,9 @@ impl Keyboard<'_> {
             #[cfg(feature="nxtkb-knobs")]
             let event = match embassy_futures::select::select(crate::ble::host_os::CHANGE.wait(),next).await {
                 embassy_futures::select::Either::First(()) => {
-                    let base = crate::ble::host_os::layer();
-                    self.keymap.set_default_layer(base);
-                    self.keymap.deactivate_layer_if_active(1-base);
+                    if crate::ble::host_os::target() < 6 {
+                        self.select_base(crate::ble::host_os::layer());
+                    }
                     continue;
                 }
                 embassy_futures::select::Either::Second(event)=>event,

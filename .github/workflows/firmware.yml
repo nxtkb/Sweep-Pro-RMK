@@ -1,0 +1,39 @@
+name: Build and release RMK firmware
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      CC_thumbv7em_none_eabihf: arm-none-eabi-gcc
+      AR_thumbv7em_none_eabihf: arm-none-eabi-ar
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Arm and Rust toolchains
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi libclang-dev
+          rustup toolchain install 1.100.1 --profile minimal --target thumbv7em-none-eabihf
+          rustup override set 1.100.1
+      - name: Build and check Sweep-Pro-RMK-U3B
+        run: sh tools/release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sweep-Pro-RMK-U3B
+          path: dist/package/
+          if-no-files-found: error
+      - name: Publish the verified pair for testing
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/package/*.uf2 dist/package/SHA256SUMS \
+            --verify-tag --prerelease --title "Sweep-Pro-RMK-U3B $GITHUB_REF_NAME" --notes-file RELEASE.md

@@ -1,5 +1,5 @@
-// Slots 0..5 are USB, BT1..5. Each nibble stores a manual OS (1..5),
-// 0 (unknown), or a remembered automatic hint (8 | OS).
+// Slots 0..5 are USB, BT1..5. Legacy manual values (1..5) remain usable
+// until detection supplies a newer hint (8 | OS). Zero means unknown.
 use super::routes::{COMMIT, SAVED};
 use crate::{RawMutex, state};
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
@@ -34,15 +34,13 @@ pub(crate) fn target() -> u8 {
 }
 fn fallback() -> u8 {
     let old = crate::split::pad::get()[46];
-    if old < 3 { old + 1 } else { 1 }
+    (old & 127) + 1
 }
 pub(crate) fn refresh() {
     let n = target();
-    if n > 5 {
-        return;
-    }
-    let os = rules::effective(slot(n), fallback());
-    if ACTIVE.swap(n * 8 + os, Relaxed) != n * 8 + os {
+    let os = if n < 6 { rules::effective(slot(n), fallback()) } else { 0 };
+    let session = rules::session(n, os);
+    if ACTIVE.swap(session, Relaxed) != session && n < 6 {
         CHANGE.signal(())
     }
 }
@@ -50,6 +48,8 @@ pub(crate) fn os() -> u8 {
     let v = ACTIVE.load(Relaxed);
     if v == 255 { 1 } else { v & 7 }
 }
+pub const TOGGLE_BASE: u8 = 30;
+pub(crate) use rules::toggled_base;
 pub(crate) fn layer() -> u8 {
     rules::layer(os())
 }
@@ -71,7 +71,7 @@ pub(super) fn clear(i: u8) {
     }
 }
 pub(super) fn hint(i: u8, name: &[u8]) {
-    if i < 5 && (slot(i + 1) == 0 || slot(i + 1) > 8) {
+    if i < 5 {
         if let Some(v) = rules::detect(name) {
             set(i + 1, 8 | v)
         }
@@ -80,11 +80,14 @@ pub(super) fn hint(i: u8, name: &[u8]) {
 pub(crate) fn command(req: [u8; 2]) -> Result<[u8; 10], RynkError> {
     match req {
         [255, 0] => {}
+        [129, v @ 1..=3] => {
+            if let Some(n) = rules::only_peer(super::routes::report()[8]) {
+                set(n, 8 | v)
+            }
+        }
         [128, v @ 1..=3] => {
             USB_HINT.store(v, Relaxed);
-            if slot(0) == 0 || slot(0) > 8 {
-                set(0, 8 | v)
-            }
+            set(0, 8 | v)
         }
         [n @ 0..=5, v @ 0..=5] => {
             let hint = if n == 0 {

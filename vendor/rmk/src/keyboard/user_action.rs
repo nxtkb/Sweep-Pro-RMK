@@ -7,8 +7,27 @@ use crate::event::KeyboardEvent;
 use crate::event::{ClearPeerEvent, publish_event};
 
 impl Keyboard<'_> {
+    #[cfg(feature = "nxtkb-knobs")]
+    pub(super) fn select_base(&self, base: u8) {
+        self.keymap.set_default_layer(base);
+        // Clear stale base overlays without touching held Tab / function layers.
+        self.keymap.deactivate_layer_if_active(0);
+        self.keymap.deactivate_layer_if_active(1);
+    }
+
     pub(super) async fn process_user(&mut self, id: u8, event: KeyboardEvent) {
         debug!("Processing user key id: {:?}, event: {:?}", id, event);
+
+        #[cfg(feature = "nxtkb-knobs")]
+        if id == crate::ble::host_os::TOGGLE_BASE {
+            if event.pressed {
+                self.select_base(crate::ble::host_os::toggled_base(
+                    self.keymap.get_default_layer(),
+                    self.keymap.is_layer_active(1),
+                ));
+            }
+            return;
+        }
 
         #[cfg(feature = "_ble")]
         {

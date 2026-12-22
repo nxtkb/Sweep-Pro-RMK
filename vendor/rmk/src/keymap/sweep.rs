@@ -87,14 +87,15 @@ impl KeyMap<'_> {
             m.sweep.press(s, now, bit, pad::mouse(resolved), modifier);
             if m.sweep.active
                 && f
-                && let K::TapHold(A::Key(Hid(H::MouseBtn2)), A::Key(Hid(H::LGui)), 2) = upper
+                // Keep the host modifier on F for either the new or saved legacy click.
+                && let K::TapHold(A::Key(Hid(button @ (H::MouseBtn1 | H::MouseBtn2))), A::Key(Hid(H::LGui)), 2) = upper
             {
                 let hold = match base_key {
                     K::TapHold(_, A::Key(Hid(k)), _) if k.is_modifier() => k,
                     _ if os == 1 => H::LCtrl,
                     _ => H::LGui,
                 };
-                m.sweep_f = Some(K::TapHold(A::Key(Hid(H::MouseBtn2)), A::Key(Hid(hold)), 2));
+                m.sweep_f = Some(K::TapHold(A::Key(Hid(button)), A::Key(Hid(hold)), 2));
             }
             m.sync_sweep();
         }

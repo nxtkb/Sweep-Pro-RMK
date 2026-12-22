@@ -20,7 +20,7 @@ bin="target/$target/release"
 out="dist/unified/$left"
 export CARGO_TARGET_DIR="$PWD/target"
 cargo build --release --locked --target "$target" "$@" --bin sweep-pro-left-rmk-split
-cargo build --release --locked --target "$target" --features sweep-pro-classic,rmk/usb_log --bin sweep-pro-right-rmk-split
+cargo build --release --locked --target "$target" --features rmk/usb_log --bin sweep-pro-right-rmk-split
 python3 tools/uf2.py "$bin/sweep-pro-left-rmk-split" "$out/Sweep-Pro-$left.uf2"
 python3 tools/uf2.py "$bin/sweep-pro-right-rmk-split" "$out/Sweep-Pro-Right.uf2"
 python3 tools/verify-pair.py "$out/Sweep-Pro-$left.uf2" "$out/Sweep-Pro-Right.uf2"
