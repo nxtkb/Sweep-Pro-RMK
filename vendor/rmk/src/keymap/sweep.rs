@@ -10,9 +10,10 @@ use rmk_types::{
 
 impl KeyMapInner<'_> {
     pub(super) fn sweep_base(&self) -> bool {
-        self.num_layer == 7
+        self.num_layer >= 7
             && self.behavior.default_layer < 2
             && !self.layer_state[2..6].iter().any(|&v| v)
+            && !self.layer_state[7..].iter().any(|&v| v)
     }
     fn sync_sweep(&mut self) {
         if self.sweep.active != self.layer_state[6] {
@@ -30,7 +31,7 @@ impl KeyMap<'_> {
     }
     pub(crate) fn sweep_update(&self, now: u64, motion: bool) -> bool {
         let mut m = self.inner.borrow_mut();
-        if m.num_layer != 7 || (!m.sweep.active && m.layer_state[6]) {
+        if m.num_layer < 7 || (!m.sweep.active && m.layer_state[6]) {
             return false;
         }
         let base = m.sweep_base() && (!m.sweep.active || m.layer_state[6]);
@@ -43,7 +44,7 @@ impl KeyMap<'_> {
             return;
         };
         let mut m = self.inner.borrow_mut();
-        if m.num_layer != 7
+        if m.num_layer < 7
             || m.behavior.auto_mouse_layer.is_empty()
             || pos.row >= 4
             || pos.col >= 10

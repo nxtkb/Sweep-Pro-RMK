@@ -183,6 +183,13 @@ impl embassy_usb::device::Handler for Control {
         if !ours(req) {
             return None;
         }
+        // Read-only per-refresh timing. Keep EPD1 unchanged for existing apps.
+        let slot = req.value.wrapping_sub(0x4700) as usize;
+        let len = crate::epd_timing::PACKET;
+        if slot < crate::epd_timing::SLOTS && req.length as usize == len && buf.len() >= len {
+            buf[..len].copy_from_slice(&crate::screen::read_time(slot));
+            return Some(InResponse::Accepted(&buf[..len]));
+        }
         if req.value == 5 && req.length == 5 && buf.len() >= 5 {
             buf[..5].copy_from_slice(&crate::epd_health::report());
             return Some(InResponse::Accepted(&buf[..5]));

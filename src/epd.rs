@@ -29,12 +29,12 @@ const PARTIAL_LUT: [u8; 153] = [
 #[derive(Clone, Copy, Debug)]
 pub enum Error {
     BusyTimeout,
+    Spi,
 }
 
 pub struct Epd {
     _power: Output<'static>,
-    clk: Output<'static>,
-    din: Output<'static>,
+    spi: embassy_nrf::spim::Spim<'static, embassy_nrf::mode::Async>,
     cs: Output<'static>,
     dc: Output<'static>,
     reset: Output<'static>,
@@ -44,8 +44,7 @@ pub struct Epd {
 impl Epd {
     pub fn new(
         _power: Output<'static>,
-        clk: Output<'static>,
-        din: Output<'static>,
+        spi: embassy_nrf::spim::Spim<'static, embassy_nrf::mode::Async>,
         cs: Output<'static>,
         dc: Output<'static>,
         reset: Output<'static>,
@@ -53,8 +52,7 @@ impl Epd {
     ) -> Self {
         Self {
             _power,
-            clk,
-            din,
+            spi,
             cs,
             dc,
             reset,
@@ -73,33 +71,22 @@ impl Epd {
         Ok(())
     }
 
-    // Match U3B's mode 0, MSB first, at least 2 us per half cycle on a 64 MHz nRF52840.
-    async fn transfer(&mut self, data: &[u8]) {
+    // Frame buffers are in RAM. Commands and the 153-byte LUT may live
+    // in flash, so let Embassy stage those in its short DMA copy buffer.
+    async fn transfer(&mut self, data: &[u8]) -> Result<(), Error> {
         let wait = || cortex_m::asm::delay(128);
         wait();
         self.cs.set_low();
         wait();
-        for bytes in data.chunks(8) {
-            for byte in bytes {
-                for bit in (0..8).rev() {
-                    if byte & (1 << bit) != 0 {
-                        self.din.set_high()
-                    } else {
-                        self.din.set_low()
-                    }
-                    wait();
-                    self.clk.set_high();
-                    wait();
-                    self.clk.set_low();
-                }
-            }
-            if bytes.len() == 8 {
-                embassy_futures::yield_now().await;
-            }
-        }
+        let result = if data.len() == FRAME_SIZE {
+            self.spi.write_from_ram(data).await
+        } else {
+            self.spi.write(data).await
+        };
         wait();
         self.cs.set_high();
         wait();
+        result.map_err(|_| Error::Spi)
     }
 
     // BUSY may rise after the final clock. Still respect the minimum time on
@@ -125,10 +112,10 @@ impl Epd {
     async fn cmd(&mut self, cmd: u8, data: &[u8]) -> Result<(), Error> {
         self.ready().await?;
         self.dc.set_low();
-        self.transfer(&[cmd]).await;
+        self.transfer(&[cmd]).await?;
         if !data.is_empty() {
             self.dc.set_high();
-            self.transfer(data).await;
+            self.transfer(data).await?;
         }
         Ok(())
     }
@@ -165,7 +152,8 @@ impl Epd {
         frame: &mut Frame,
         next: &Frame,
         partial: bool,
-    ) -> Result<u64, Error> {
+    ) -> Result<(u64, u64), Error> {
+        let prepare = Instant::now();
         if partial {
             self.cmd(0x32, &PARTIAL_LUT).await?;
             self.write_frame(0x26, &frame.0).await?;
@@ -185,8 +173,10 @@ impl Epd {
             log::warn!("U3B no refresh BUSY pulse, check panel wiring");
         }
         log::info!("U3B partial={} BUSY={}ms", partial, duration);
-        Timer::at(start + Duration::from_millis(if partial { 1050 } else { 4200 })).await;
+        let deadline =
+            crate::epd_timing::refresh_deadline(partial, start.elapsed().as_millis(), duration);
+        Timer::at(start + Duration::from_millis(deadline)).await;
         self.ready().await?;
-        Ok(duration)
+        Ok((duration, (start - prepare).as_millis()))
     }
 }

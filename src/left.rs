@@ -3,6 +3,7 @@
 
 mod epd;
 mod epd_health;
+mod epd_timing;
 mod gesture_guard;
 mod gesture_map;
 mod ink;
@@ -47,6 +48,7 @@ bind_interrupts!(struct Irqs {
     GPIOTE => gpio::InterruptHandler<P0_09>, gpio::InterruptHandler<P0_10>,
         gpio::InterruptHandler<P1_11>, gpio::InterruptHandler<P1_06>,
         gpio::InterruptHandler<P0_11>, gpio::InterruptHandler<P1_00>;
+    SPI2 => embassy_nrf::spim::InterruptHandler<embassy_nrf::peripherals::SPI2>;
     USBD => usb::InterruptHandler<USBD>;
     SAADC => saadc::InterruptHandler;
     RNG => rng::InterruptHandler<RNG>;
@@ -137,11 +139,21 @@ async fn main(spawner: Spawner) {
     #[cfg(not(feature = "sweep-pro-classic"))]
     let (cs, dc) = (p.P0_20, p.P0_17);
 
+    // Keep the Classic/U3B pins, CS and D/C semantics. SPIM2 is dedicated to the panel.
+    let power = Output::new(p.P0_13, Level::High, OutputDrive::Standard);
+    let panel_cs = Output::new(cs, Level::High, OutputDrive::Standard);
+    interrupt::SPI2.set_priority(interrupt::Priority::P3);
+    let mut bus = embassy_nrf::spim::Config::default();
+    bus.frequency = embassy_nrf::spim::Frequency::M2;
+    bus.mode = embassy_nrf::spim::MODE_0;
+    bus.bit_order = embassy_nrf::spim::BitOrder::MsbFirst;
+    bus.sck_drive = OutputDrive::Standard;
+    bus.mosi_drive = OutputDrive::Standard;
+    let spi = embassy_nrf::spim::Spim::new_txonly(p.SPI2, p.P0_24, p.P0_22, Irqs, bus);
     let mut screen = screen::Screen::new(epd::Epd::new(
-        Output::new(p.P0_13, Level::High, OutputDrive::Standard), // peripheral power
-        Output::new(p.P0_24, Level::Low, OutputDrive::Standard),  // CLK
-        Output::new(p.P0_22, Level::Low, OutputDrive::Standard),  // DIN
-        Output::new(cs, Level::High, OutputDrive::Standard),      // CS
+        power,
+        spi,
+        panel_cs,
         Output::new(dc, Level::High, OutputDrive::Standard),      // DC
         Output::new(p.P1_04, Level::High, OutputDrive::Standard), // RST
         Input::new(p.P0_06, Pull::Down),
@@ -177,6 +189,7 @@ async fn main(spawner: Spawner) {
     .await;
     let mut auto_mouse = rmk::AutoMouseLayerRunner::new(&keymap);
     let mut keyboard = Keyboard::new(&keymap);
+    let mut wpm = rmk::processor::builtin::wpm::WpmProcessor::new();
     let mut guard = gesture_guard::GestureGuard;
     let unit = ScrollAxis {
         divisor: 1,
@@ -229,6 +242,7 @@ async fn main(spawner: Spawner) {
         usb,
         ble,
         keyboard,
+        wpm,
         pointing,
         auto_mouse,
         guard,

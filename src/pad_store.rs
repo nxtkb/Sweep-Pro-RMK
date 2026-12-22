@@ -1,5 +1,5 @@
 use embassy_embedded_hal::flash::partition::Partition;
-use embassy_sync::{mutex::Mutex, signal::Signal};
+use embassy_sync::mutex::Mutex;
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use nrf_mpsl::Flash;
@@ -9,8 +9,21 @@ use crate::ink_book::crc;
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use rmk::split::pad::{self, Config};
 const SLOT: u32 = 4096;
+use rmk::ble::routes::{self, COMMIT, SAVED as LINK_STATUS};
+fn link_report() -> [u8; 48] {
+    let mut b = [0u8; 48];
+    b[..16].copy_from_slice(&routes::report());
+    b[..4].copy_from_slice(b"BLE1");
+    b[15] = 0;
+    for n in 0..4 {
+        let (count, gaps) = rmk::ble::motion_stats(n);
+        b[16 + n * 8..20 + n * 8].copy_from_slice(&count.to_le_bytes());
+        b[20 + n * 8..24 + n * 8].copy_from_slice(&gaps.to_le_bytes());
+    }
+    b
+}
 static STATUS: AtomicU8 = AtomicU8::new(2);
-static COMMIT: Signal<RawMutex, ()> = Signal::new();
+
 fn packet(magic: &[u8; 4], header: u32, c: Config) -> [u8; 60] {
     let mut b = [0; 60];
     b[..4].copy_from_slice(magic);
@@ -36,6 +49,19 @@ fn ours(req: Request) -> bool {
 }
 impl embassy_usb::device::Handler for Control {
     fn control_out(&mut self, req: Request, data: &[u8]) -> Option<OutResponse> {
+        if ours(req) && req.value == 8 {
+            if req.length != 5
+                || data.len() != 5
+                || &data[..4] != b"BLE1"
+                || !(1..=3).contains(&data[4])
+            {
+                return Some(OutResponse::Rejected);
+            }
+            LINK_STATUS.store(0, Relaxed);
+            rmk::ble::set_host_limit(data[4]);
+            COMMIT.signal(());
+            return Some(OutResponse::Accepted);
+        }
         // A host hint cannot turn on automatic mode or replace another setting.
         if ours(req) && req.value == 6 && req.length == 5 {
             let mut c = pad::get();
@@ -68,6 +94,10 @@ impl embassy_usb::device::Handler for Control {
         Some(OutResponse::Accepted)
     }
     fn control_in<'a>(&'a mut self, req: Request, buf: &'a mut [u8]) -> Option<InResponse<'a>> {
+        if ours(req) && req.value == 8 && req.length == 48 && buf.len() >= 48 {
+            buf[..48].copy_from_slice(&link_report());
+            return Some(InResponse::Accepted(&buf[..48]));
+        }
         if ours(req) && req.value == 6 && req.length == 5 && buf.len() >= 5 {
             buf[..4].copy_from_slice(b"OSM1");
             buf[4] = pad::get()[46];
@@ -104,48 +134,136 @@ impl embassy_usb::device::Handler for Control {
         Some(InResponse::Accepted(&buf[..60]))
     }
 }
+use rmk::ble::host_os;
+fn os_entry(bits: u32) -> [u8; 8] {
+    let [a, b, c, _] = bits.to_le_bytes();
+    let mut entry = [0xa9, a, b, c, 0, 0, 0, 0];
+    let sum = crc(&entry[..4]);
+    entry[4..].copy_from_slice(&sum.to_le_bytes());
+    entry
+}
 pub struct Store<'a> {
     flash: Partition<'a, RawMutex, Flash<'static>>,
     generation: u32,
+    tail: u32,
     saved: Config,
+    limit: u8,
+    os: u32,
 }
 impl<'a> Store<'a> {
     pub fn new(shared: &'a Mutex<RawMutex, Flash<'static>>) -> Self {
         Self {
             flash: Partition::new(shared, 0xdc000, 2 * SLOT),
             generation: 0,
+            tail: SLOT,
             saved: pad::DEFAULT,
+            limit: 3,
+            os: 0,
         }
     }
     pub async fn restore(&mut self) {
         for i in 0..2 {
-            let mut b = [0; 60];
+            let mut b = [0; 76];
             if self.flash.read(i * SLOT, &mut b).await.is_ok()
-                && let Some((n, c)) = decode(&b)
+                && let Some((n, c)) = decode(&b[..60])
+                && (b[60..68] == [255; 8]
+                    || (&b[60..63] == b"BT1"
+                        && (1..=3).contains(&(b[63] & 127))
+                        && b[64..68] == crc(&b[..64]).to_le_bytes()))
                 && n > self.generation
                 && n % 2 == i
             {
                 self.generation = n;
                 self.saved = c;
+                self.limit = if b[63] == 255 { 3 } else { b[63] };
+                if &b[68..72] == b"USB1" && b[72..] == crc(&b[..72]).to_le_bytes() {
+                    self.limit |= 128;
+                }
             }
         }
         if self.saved[47] == 0 {
             self.saved[47] = 1;
         }
+        // Append small route-only changes after the last complete configuration.
+        if self.generation != 0 {
+            self.tail = 80;
+            while self.tail + 8 <= SLOT {
+                let mut entry = [0; 8];
+                if self
+                    .flash
+                    .read((self.generation % 2) * SLOT + self.tail, &mut entry)
+                    .await
+                    .is_err()
+                {
+                    self.tail = SLOT;
+                    break;
+                }
+                if entry == [255; 8] {
+                    break;
+                }
+                if &entry[..3] == b"RT1"
+                    && (1..=3).contains(&(entry[3] & 127))
+                    && entry[4..] == crc(&entry[..4]).to_le_bytes()
+                {
+                    self.limit = entry[3];
+                } else if entry[0] == 0xa9 {
+                    let bits = u32::from_le_bytes([entry[1], entry[2], entry[3], 0]);
+                    if host_os::valid(bits) && entry == os_entry(bits) {
+                        self.os = bits
+                    }
+                }
+                self.tail += 8;
+            }
+        }
+        routes::restore(self.limit);
         pad::apply(self.saved);
+        host_os::restore(self.os);
     }
-    async fn save(&mut self, c: Config) -> bool {
-        if self.saved == c {
+    async fn save(&mut self, c: Config, limit: u8, os: u32) -> bool {
+        if self.saved == c && self.limit == limit && self.os == os {
             return true;
+        }
+        if self.saved == c && (self.limit == limit || self.os == os) && self.tail + 8 <= SLOT {
+            let addr = (self.generation % 2) * SLOT + self.tail;
+            let mut entry = [b'R', b'T', b'1', limit, 0, 0, 0, 0];
+            let sum = crc(&entry[..4]);
+            entry[4..].copy_from_slice(&sum.to_le_bytes());
+            if self.os != os {
+                entry = os_entry(os)
+            }
+            let mut check = [0; 8];
+            if self.flash.write(addr, &entry).await.is_ok()
+                && self.flash.read(addr, &mut check).await.is_ok()
+                && check == entry
+            {
+                self.tail += 8;
+                self.limit = limit;
+                self.os = os;
+                return true;
+            }
+            // Never append past a failed write, rotate to the other page.
+            self.tail = SLOT;
         }
         let Some(n) = self.generation.checked_add(1) else {
             return false;
         };
         let addr = (n % 2) * SLOT;
-        let b = packet(b"TPD1", n, c);
-        let mut check = [0; 60];
+        // Keep R39's complete 60-byte record as a readable prefix.
+        let mut b = [255u8; 88];
+        b[..60].copy_from_slice(&packet(b"TPD1", n, c));
+        b[60..63].copy_from_slice(b"BT1");
+        b[63] = limit & 127;
+        let sum = crc(&b[..64]);
+        b[64..68].copy_from_slice(&sum.to_le_bytes());
+        // Preserve the R42 record including its original CRC for rollback.
+        b[68..72].copy_from_slice(if limit & 128 != 0 { b"USB1" } else { b"USB0" });
+        let final_crc = crc(&b[..72]);
+        b[72..76].copy_from_slice(&final_crc.to_le_bytes());
+        b[80..].copy_from_slice(&os_entry(os));
+        let mut check = [0; 88];
         if self.flash.erase(addr, addr + SLOT).await.is_err()
-            || self.flash.write(addr, &b).await.is_err()
+            || self.flash.write(addr + 80, &b[80..]).await.is_err()
+            || self.flash.write(addr, &b[..76]).await.is_err()
             || self.flash.read(addr, &mut check).await.is_err()
             || check != b
         {
@@ -153,6 +271,9 @@ impl<'a> Store<'a> {
         }
         self.saved = c;
         self.generation = n;
+        self.tail = 88;
+        self.limit = limit;
+        self.os = os;
         true
     }
 }
@@ -168,7 +289,12 @@ impl Runnable for Store<'_> {
             .is_ok()
             {}
             let c = pad::get();
-            let ok = self.save(c).await;
+            let limit = routes::settings();
+            let os = host_os::packed();
+            let ok = self.save(c, limit, os).await;
+            if routes::settings() == limit && host_os::packed() == os {
+                LINK_STATUS.store(if ok { 2 } else { 4 }, Relaxed);
+            }
             if pad::get() == c {
                 STATUS.store(if ok { 2 } else { 4 }, Relaxed);
             }

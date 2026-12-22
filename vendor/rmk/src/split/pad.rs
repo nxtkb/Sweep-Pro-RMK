@@ -72,6 +72,8 @@ pub fn apply(c: Config) {
         }
         s.conf = c;
     });
+    #[cfg(feature="nxtkb-knobs")]
+    crate::ble::host_os::refresh();
     DISPLAY.signal(());
     SEND.signal(());
 }
@@ -150,6 +152,10 @@ pub(crate) fn touch(i: usize, pressed: bool) -> KeyAction {
     })
 }
 fn binding(c: &Config, i: usize) -> KeyAction {
+    #[cfg(feature="nxtkb-knobs")]
+    let os=crate::ble::host_os::os()-1;
+    #[cfg(not(feature="nxtkb-knobs"))]
+    let os=c[46]&127;
     use KeyAction::Single;
     let key = |h| Single(Action::Key(KeyCode::Hid(h)));
     let combo = |h, m: u8| {
@@ -160,9 +166,9 @@ fn binding(c: &Config, i: usize) -> KeyAction {
     };
     match i {
         10 => return key(H::MouseBtn1),
-        11 => return combo(H::from(46), desktop::zoom_modifier(c[46] & 0x7f)),
-        12 => return combo(H::from(45), desktop::zoom_modifier(c[46] & 0x7f)),
-        13 => return combo(H::from(39), desktop::zoom_modifier(c[46] & 0x7f)),
+        11 => return combo(H::from(46), desktop::zoom_modifier(os)),
+        12 => return combo(H::from(45), desktop::zoom_modifier(os)),
+        13 => return combo(H::from(39), desktop::zoom_modifier(os)),
         _ => {}
     }
     // Firmware bank 2 ends with Edge. The fourth bank starts with Spread.
@@ -172,9 +178,10 @@ fn binding(c: &Config, i: usize) -> KeyAction {
             9 => 8,
             n => n,
         };
-    if let Some((usage, mods)) = desktop::chord(c[46] & 0x7f, c[n]) {
+    if let Some((usage, mods)) = desktop::chord(os, c[n]) {
         return if mods == 0 { key(H::from(usage)) } else { combo(H::from(usage), mods) };
     }
+    if os >= 3 && (4..=11).contains(&c[n]) { return KeyAction::No; }
     match c[n] {
         1 => key(H::MouseBtn1),
         2 => key(H::MouseBtn2),

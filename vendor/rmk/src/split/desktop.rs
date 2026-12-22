@@ -1,4 +1,4 @@
-// TPD1[46] selects the host shortcuts. Modifier bits: Ctrl, Alt, Shift, GUI.
+// Active host profile selects the host shortcuts. Modifier bits: Ctrl, Alt, Shift, GUI.
 // The sensor only receives bytes 0..16. Resolution happens on the central.
 pub(super) fn chord(os: u8, action: u8) -> Option<(u8, u8)> {
     Some(match (os, action) {
@@ -18,15 +18,19 @@ pub(super) fn chord(os: u8, action: u8) -> Option<(u8, u8)> {
         (2, 10) => (7, 9),
         (1, 11) => (17, 8),
         (2, 11) => (25, 8),
+        (3, 4) => (44, 8), // Spotlight
+        (3, 5 | 6 | 8) => (43, 8),
+        (3, 7) => (43, 12),
+        (3, 9 | 10) => (11, 8), // Home
+        (4, 5 | 6 | 8) => (43, 2),
+        (4, 7) => (43, 6),
+        (4, 9 | 10) => (40, 8), // Home
+        (4, 11) => (17, 8),
         _ => return None,
     })
 }
 pub(super) fn zoom_modifier(os: u8) -> u8 {
-    if os == 0 {
-        8
-    } else {
-        1
-    }
+    if matches!(os, 0 | 3) { 8 } else { 1 }
 }
 
 #[test]
@@ -41,4 +45,13 @@ fn platform_chords() {
             assert_eq!(chord(0, action), None);
         }
     }
+}
+#[test]
+fn mobile() {
+    assert_eq!(zoom_modifier(3), 8);
+    assert_eq!(zoom_modifier(4), 1);
+    assert_eq!(chord(3, 9), Some((11, 8)));
+    assert_eq!(chord(4, 6), Some((43, 2)));
+    assert_eq!(chord(4, 4), None);
+    assert_eq!(chord(3, 11), None);
 }

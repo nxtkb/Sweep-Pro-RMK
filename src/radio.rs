@@ -51,14 +51,14 @@ pub fn build_sdc<'d, const N: usize>(
     central: bool,
 ) -> Result<sdc::SoftdeviceController<'d>, sdc::Error> {
     let mut builder = sdc::Builder::new()?
-        .support_adv()
+        .support_ext_adv()
         .support_peripheral()
         .support_dle_peripheral()
         .support_phy_update_peripheral()
         .support_le_2m_phy();
     if central {
         builder = builder
-            .support_central()
+            .support_ext_central()
             .support_dle_central()
             .support_phy_update_central();
     }

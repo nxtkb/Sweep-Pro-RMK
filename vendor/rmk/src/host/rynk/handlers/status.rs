@@ -31,6 +31,8 @@ impl Handle<GetMatrixState> for RynkService<'_> {
 
         // The dispatch gate prevents locked matrix reads.
         self.ctx.read_matrix_state(&mut bitmap);
+        #[cfg(feature = "nxtkb-knobs")]
+        self.ctx.keymap.append_knobs(&mut bitmap);
 
         Ok(MatrixState { pressed_bitmap: bitmap })
     }

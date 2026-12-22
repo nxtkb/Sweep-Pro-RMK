@@ -45,6 +45,45 @@ use crate::state::{run_led_reader, set_ble_state, wait_for_connection_status};
 use crate::{TOTAL_BLE_PROFILES, poll_separately};
 
 mod battery_service;
+mod policy;
+pub mod routes;
+pub mod host_os;
+use core::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
+static LIMIT: AtomicU8 = AtomicU8::new(3);
+static CHANGED: embassy_sync::signal::Signal<crate::RawMutex, ()> = embassy_sync::signal::Signal::new();
+static INTERVAL: [AtomicU8; 5] = [const { AtomicU8::new(0) }; 5];
+pub fn host_limit() -> u8 {
+    LIMIT.load(Relaxed)
+}
+pub fn set_host_limit(n: u8) {
+    if (1..=3).contains(&n) && LIMIT.swap(n, Relaxed) != n {
+        CHANGED.signal(());
+    }
+}
+pub fn interval_units(i: usize) -> u8 {
+    INTERVAL[i].load(Relaxed)
+}
+// RAM only, no coordinates or keystrokes. Bucket by simultaneous BLE host count.
+static LAST: AtomicU32 = AtomicU32::new(0);
+static COUNT: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+static GAPS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+pub fn motion_stats(n: usize) -> (u32, u32) {
+    (COUNT[n].load(Relaxed), GAPS[n].load(Relaxed))
+}
+pub(crate) fn observe_motion() {
+    let n = crate::state::current_connection_status()
+        .ble
+        .iter()
+        .filter(|b| b.state == BleState::Connected)
+        .count()
+        .min(3);
+    COUNT[n].fetch_add(1, Relaxed);
+    let now = Instant::now().as_millis() as u32;
+    let last = LAST.swap(now, Relaxed);
+    if last != 0 && (40..=150).contains(&now.wrapping_sub(last)) {
+        GAPS[n].fetch_add(1, Relaxed);
+    }
+}
 pub(crate) mod ble_server;
 mod device_info;
 #[cfg(feature = "dongle")]
@@ -280,7 +319,16 @@ async fn restore_preferred_connection() {
     if let Ok(Some(crate::storage::schema::StorageValue::ConnectionType(c))) =
         crate::storage::read(crate::storage::schema::StorageKey::ConnectionType).await
     {
-        crate::state::set_preferred_connection(c);
+        let usb = crate::state::current_connection_status().usb;
+        let wired = matches!(
+            usb,
+            rmk_types::connection::UsbState::Configured | rmk_types::connection::UsbState::Suspended
+        );
+        crate::state::set_preferred_connection(if routes::auto_usb() && wired {
+            ConnectionType::Usb
+        } else {
+            c
+        });
         return;
     }
     let default = if cfg!(feature = "_no_usb") {
@@ -364,11 +412,26 @@ async fn run_ble_keyboard<
         const FAST_ADV: Duration = Duration::from_secs(30);
         // Start of the current advertising period; `None` while asleep until input.
         let mut adv_start = Some(Instant::now());
+        let mut cleared = false;
         // Let USB detection run before the first advertisement.
         Timer::after_millis(10).await;
 
         loop {
             let profile_id = crate::state::current_profile();
+            let limit = host_limit();
+            let mask = host_connections
+                .iter()
+                .filter(|(_, c)| c.is_connected())
+                .fold(0u8, |v, (&id, _)| v | (1 << id));
+            let groups = routes::peers();
+            let duplicates = policy::duplicate_links(mask, profile_id, groups)
+                | (mask & groups.get(profile_id as usize).copied().unwrap_or(0));
+            let victims = duplicates | policy::victims(mask & !duplicates, profile_id, limit);
+            for (&id, conn) in host_connections.iter() {
+                if victims & (1 << id) != 0 && conn.is_connected() {
+                    conn.disconnect();
+                }
+            }
             let name = server.profile_name(profile_id);
             let local_address = cfg!(feature = "ext_adv")
                 .then(|| BdAddr::new(crate::ble_stack::profile::profile_address(address, profile_id)));
@@ -376,7 +439,7 @@ async fn run_ble_keyboard<
 
             let advertise_and_connect = async {
                 // Advertise only while this profile has no link and a worker is free.
-                if host_connections.contains_key(&profile_id) || host_connections.len() == NUM_HOST_LINKS {
+                if cleared || host_connections.contains_key(&profile_id) || host_connections.len() >= limit as usize {
                     return core::future::pending().await;
                 }
 
@@ -422,7 +485,7 @@ async fn run_ble_keyboard<
             // Consume queued wake input before a profile action can cancel the connection flow.
             let gatt_conn = match select3(
                 advertise_and_connect,
-                BLE_PROFILE_CHANNEL.receive(),
+                select(BLE_PROFILE_CHANNEL.receive(), CHANGED.wait()),
                 completed.receive(),
             )
             .await
@@ -447,9 +510,11 @@ async fn run_ble_keyboard<
                     Timer::after_millis(200).await;
                     continue;
                 }
-                Either3::Second(action) => {
+                Either3::Second(Either::Second(())) => continue,
+                Either3::Second(Either::First(action)) => {
                     use crate::channel::BleProfileAction::{ClearBond, Disconnect, Next, Previous, Switch};
 
+                    routes::BLOCKED_BY.store(0, Relaxed);
                     let last_host = crate::NUM_BLE_PROFILES.saturating_sub(1) as u8;
                     let target = match action {
                         Switch(target) | Disconnect(target) => target,
@@ -460,6 +525,7 @@ async fn run_ble_keyboard<
                     };
                     if matches!(action, Disconnect(_) | ClearBond(_)) {
                         if target == profile_id {
+                            cleared = matches!(action, ClearBond(Some(_)));
                             // The selected profile waits for a new host.
                             profile_manager.set_pairing(Some(target));
                             set_ble_state(target, BleState::Inactive);
@@ -474,7 +540,10 @@ async fn run_ble_keyboard<
                         }
                         continue;
                     }
+                    cleared = false;
                     if target == profile_id {
+                        crate::state::set_preferred_connection(ConnectionType::Ble);
+                        adv_start = Some(Instant::now());
                         // Selecting the profile again brings back the bond that re-pairing hid.
                         profile_manager.set_pairing(None);
                         continue;
@@ -484,14 +553,18 @@ async fn run_ble_keyboard<
                     report_activity();
                     adv_start = Some(Instant::now());
                     // Keep a paired link unless the target profile needs its slot.
-                    let keep_connected = (host_connections.contains_key(&target)
-                        || host_connections.len() < NUM_HOST_LINKS)
+                    let same_host = routes::peers().get(target as usize).copied().unwrap_or(0) & mask;
+                    let keep_connected = same_host & (1 << profile_id) == 0 && (same_host != 0 || host_connections.contains_key(&target)
+                        || mask.count_ones() < u32::from(limit))
                         && host_connections.get(&profile_id).is_some_and(|conn| {
                             conn.security_level().is_ok_and(|level| level.encrypted())
                                 && profile_manager
                                     .bond_info(profile_id)
                                     .is_some_and(|bond| bond.info.identity.match_identity(&conn.peer_identity()))
                         });
+                    for (&id, c) in host_connections.iter() {
+                        if id != profile_id && same_host & (1<<id) != 0 { c.disconnect(); }
+                    }
                     if !keep_connected {
                         set_ble_state(profile_id, BleState::Inactive);
                         if let Some(conn) = host_connections.get(&profile_id) {
@@ -499,10 +572,12 @@ async fn run_ble_keyboard<
                         }
                     }
                     profile_manager.switch_profile(target);
+                    crate::state::set_preferred_connection(ConnectionType::Ble);
                     continue;
                 }
                 Either3::Third(ended) => {
                     host_connections.remove(&ended);
+                    INTERVAL[ended as usize].store(0, Relaxed);
                     if ended == profile_id && crate::state::current_ble_status().state == BleState::Connected {
                         adv_start = Some(Instant::now());
                     }
@@ -537,6 +612,18 @@ async fn run_ble_keyboard<
                 disconnect(&gatt_conn).await;
                 continue;
             }
+            // A known host trying another empty slot should use its original bond.
+            if !own_host && profile_id < 5 {
+                if let Some(other) = (0..crate::NUM_BLE_PROFILES.min(5) as u8).find(|&i| {
+                    i != profile_id && profile_manager.bond_info(i)
+                        .is_some_and(|b| b.info.identity.match_identity(&peer))
+                }) {
+                    routes::BLOCKED_BY.store(other+1,Relaxed);
+                    disconnect(&gatt_conn).await;
+                    continue;
+                }
+            }
+            routes::BLOCKED_BY.store(0,Relaxed);
             if let Err(e) = conn.set_bondable(true) {
                 error!("Set bondable error: {:?}", e);
                 continue;
@@ -587,31 +674,55 @@ async fn disconnect(conn: &GattConnection<'_, '_, DefaultPacketPool>) {
 async fn set_conn_params(
     stack: &Stack<'_, impl Controller + ControllerCmdSync<LeReadLocalSupportedFeatures>, DefaultPacketPool>,
     conn: &GattConnection<'_, '_, DefaultPacketPool>,
+    profile_id: u8,
 ) {
-    let requests = [
-        // The first request is what Apple devices accept:
-        // https://developer.apple.com/accessories/Accessory-Design-Guidelines.pdf
-        (Duration::from_millis(15), 30, Duration::from_secs(6)),
-        // The second request is for best performance
-        (Duration::from_micros(7500), 60, Duration::from_secs(6)),
-    ];
-
-    for (interval, max_latency, supervision_timeout) in requests {
-        // Wait 5 seconds before each request to avoid connection drop
-        embassy_time::Timer::after_secs(5).await;
-
-        update_conn_params(
-            stack,
-            conn.raw(),
-            &RequestedConnParams {
-                min_connection_interval: interval,
-                max_connection_interval: interval,
-                max_latency,
-                supervision_timeout,
-                ..Default::default()
-            },
-        )
-        .await;
+    let foreground = || {
+        let s = crate::state::current_connection_status();
+        s.selected == profile_id && s.decide_active() == Some(ConnectionType::Ble)
+    };
+    let mut role = None;
+    let mut since = Instant::now();
+    let mut stage = 0;
+    let mut safe_after = since + Duration::from_secs(5);
+    let mut next = safe_after;
+    loop {
+        let now = Instant::now();
+        let active = foreground();
+        if role != Some(active) {
+            role = Some(active);
+            next = safe_after;
+            since = now;
+            stage = 0;
+        }
+        INTERVAL[profile_id as usize].store(
+            u8::try_from((conn.raw().params().conn_interval.as_micros() + 625) / 1250).unwrap_or(0),
+            Relaxed,
+        );
+        if now >= next
+            && now - since >= Duration::from_millis(if active { 250 } else { 1200 })
+            && stage < if active { 2 } else { 1 }
+        {
+            let (min, max, max_latency) = policy::params(active, stage == 1);
+            let ok = update_conn_params(
+                stack,
+                conn.raw(),
+                &RequestedConnParams {
+                    min_connection_interval: Duration::from_micros(min),
+                    max_connection_interval: Duration::from_micros(max),
+                    max_latency,
+                    supervision_timeout: Duration::from_secs(6),
+                    ..Default::default()
+                },
+            )
+            .await;
+            if !ok {
+                warn!("Host parameter request rejected");
+            }
+            stage += 1;
+            safe_after = Instant::now() + Duration::from_secs(1);
+            next = Instant::now() + Duration::from_secs(5);
+        }
+        Timer::after_millis(250).await;
     }
 }
 
@@ -658,6 +769,20 @@ async fn serve_keyboard_connection<
     let phy_task = async {
         wait_for_connection_status(|s| s.ble[profile_id as usize].state == BleState::Connected).await;
         update_ble_phy(stack, conn.raw(), host_phy).await;
+        // Optional GAP Device Name query, independent of the HID writer.
+        if profile_id < 5 && !dongle_link {
+            Timer::after_millis(1200).await;
+            let _ = embassy_time::with_timeout(Duration::from_secs(3), async {
+                if let Ok(client) = GattClient::<C, DefaultPacketPool, 1>::new(stack, conn.raw()).await {
+                    let uuid = Uuid::new_short(0x2a00);
+                    let read = client.read_by_type(1, u16::MAX, &uuid, |_, bytes| {
+                        routes::name(profile_id, bytes);
+                        core::ops::ControlFlow::Break(())
+                    });
+                    let _ = select(client.task(), read).await;
+                }
+            }).await;
+        }
     };
 
     let writer_task = async {
@@ -714,13 +839,14 @@ async fn serve_keyboard_connection<
         ),
         join5(
             host_sessions,
-            set_conn_params(stack, conn),
+            set_conn_params(stack, conn, profile_id),
             join(phy_task, battery_task),
             writer_task,
             dongle_events,
         ),
     )
     .await;
+    if profile_id < 5 { routes::name(profile_id, &[]); }
 }
 
 #[cfg(test)]

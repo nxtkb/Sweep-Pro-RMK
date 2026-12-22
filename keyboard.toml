@@ -14,8 +14,8 @@ subs = 1
 subs = 2
 
 [event.keyboard]
-# One additional listener for lost touch releases on disconnect.
-subs = 1
+# Extra keyboard subscribers for the disconnect guard and WPM.
+subs = 2
 
 [event.pointing]
 channel_size = 32
@@ -38,3 +38,7 @@ map = """
 
 [event.layer_change]
 subs = 3
+
+[ble]
+enabled = true
+max_connections = 3

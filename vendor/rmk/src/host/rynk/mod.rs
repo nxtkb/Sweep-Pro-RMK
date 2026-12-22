@@ -92,6 +92,21 @@ impl<'a> RynkService<'a> {
         let cmd = msg.header().cmd;
         let result = match cmd {
             _ if self.requires_unlock(cmd) && !locker.is_unlocked() => Err(RynkError::Locked),
+            #[cfg(feature = "_ble")]
+            _ if cmd.raw() == 0x5846 => msg.decode_request::<[u8;2]>()
+                .and_then(crate::ble::host_os::command)
+                .and_then(|b|msg.encode_response(&b)),
+            #[cfg(feature = "_ble")]
+            _ if cmd.raw() == 0x5845 => msg.decode_request::<()>()
+                .and_then(|_| msg.encode_response(&crate::ble::routes::managed())),
+            #[cfg(feature = "_ble")]
+            _ if cmd.raw() == 0x5844 => msg.decode_request::<()>()
+                .and_then(|_| msg.encode_response(&crate::ble::routes::snapshot())),
+            #[cfg(feature = "_ble")]
+            _ if cmd.raw() == 0x5843 => msg
+                .decode_request::<[u8; 2]>()
+                .and_then(crate::ble::routes::route)
+                .and_then(|b| msg.encode_response(&b)),
             Cmd::GetVersion => serve::<command::GetVersion, _>(self, msg).await,
             Cmd::GetCapabilities => serve::<command::GetCapabilities, _>(self, msg).await,
             Cmd::Reboot => serve::<command::Reboot, _>(self, msg).await,

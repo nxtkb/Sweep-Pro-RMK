@@ -2,6 +2,8 @@
 mod sweep_policy;
 #[cfg(feature="split")]
 mod sweep;
+#[cfg(feature = "nxtkb-knobs")]
+mod knob_trace;
 pub(crate) mod combo;
 pub(crate) mod macros;
 #[cfg(all(feature = "storage", feature = "host"))]
@@ -226,6 +228,8 @@ struct KeyMapInner<'a> {
     /// Matrix state for vial lock
     #[cfg(feature = "host_lock")]
     matrix_state: MatrixState,
+    #[cfg(feature = "nxtkb-knobs")]
+    knob_trace: knob_trace::KnobTrace,
 }
 
 impl KeyMapInner<'_> {
@@ -375,7 +379,7 @@ impl KeyMapInner<'_> {
         }
 
         for layer_idx in (0..self.num_layer).rev() {
-            if self.layer_state[layer_idx] || layer_idx as u8 == self.behavior.default_layer {
+            if self.layer_enabled(layer_idx) || layer_idx as u8 == self.behavior.default_layer {
                 let action = self.get_action_at(event.source, layer_idx);
                 if action == KeyAction::Transparent {
                     continue;
@@ -392,9 +396,17 @@ impl KeyMapInner<'_> {
         KeyAction::No
     }
 
+    // The two-key chord is an additional source of activation. Do not
+    // overwrite an independent MO/TG/TO binding targeting the same layer.
+    fn layer_enabled(&self, idx: usize) -> bool {
+        self.layer_state[idx] || self.behavior.tri_layer.is_some_and(|[a, b, target]| {
+            idx == target as usize && self.layer_state[a as usize] && self.layer_state[b as usize]
+        })
+    }
+
     fn get_activated_layer(&self) -> u8 {
         for layer_idx in (0..self.num_layer).rev() {
-            if self.layer_state[layer_idx] || layer_idx as u8 == self.behavior.default_layer {
+            if self.layer_enabled(layer_idx) || layer_idx as u8 == self.behavior.default_layer {
                 return layer_idx as u8;
             }
         }
@@ -438,10 +450,6 @@ impl KeyMapInner<'_> {
         if self.sweep.active && !self.sweep_base() {
             self.sweep.active = false;
             self.layer_state[6] = false;
-        }
-        if let Some(ref tri_layer) = self.behavior.tri_layer {
-            self.layer_state[tri_layer[2] as usize] =
-                self.layer_state[tri_layer[0] as usize] && self.layer_state[tri_layer[1] as usize];
         }
         let layer = self.get_activated_layer();
         publish_event(LayerChangeEvent::new(layer));
@@ -541,6 +549,8 @@ impl<'a> KeyMap<'a> {
                 macros,
                 #[cfg(feature = "host_lock")]
                 matrix_state: MatrixState::new(ROW, COL),
+                #[cfg(feature = "nxtkb-knobs")]
+                knob_trace: Default::default(),
             }),
         }
     }
@@ -707,7 +717,7 @@ impl<'a> KeyMap<'a> {
     pub(crate) fn is_layer_active(&self, layer_num: u8) -> bool {
         let inner = self.inner.borrow();
         let idx = layer_num as usize;
-        idx < inner.num_layer && inner.layer_state[idx]
+        idx < inner.num_layer && inner.layer_enabled(idx)
     }
 
     pub(crate) fn num_layer(&self) -> usize {
@@ -949,12 +959,38 @@ impl<'a> KeyMap<'a> {
 
     #[cfg(feature = "host_lock")]
     pub(crate) fn update_matrix_state(&self, event: &KeyboardEvent) {
-        self.inner.borrow_mut().matrix_state.update(event);
+        let mut inner = self.inner.borrow_mut();
+        inner.matrix_state.update(event);
+        #[cfg(feature = "nxtkb-knobs")]
+        if event.pressed {
+            // Both halves arrive here after RMK applies the peripheral column offset.
+            let (id, action) = match event.source {
+                KeyboardEventSource::RotaryEncoder(pos) => match pos.direction {
+                    Direction::Clockwise => (pos.id, 0),
+                    Direction::CounterClockwise => (pos.id, 1),
+                    Direction::None => return,
+                },
+                KeyboardEventSource::Key(p) if p.row == 3 && p.col == 2 => (0, 2),
+                KeyboardEventSource::Key(p) if p.row == 3 && p.col == 7 => (1, 2),
+                _ => return,
+            };
+            let layer = inner.get_activated_layer();
+            inner.knob_trace.push(embassy_time::Instant::now().as_millis(), layer, id, action);
+        }
     }
 
     #[cfg(feature = "host_lock")]
     pub(crate) fn read_matrix_state(&self, target: &mut [u8]) {
         self.inner.borrow().matrix_state.read_all(target);
+    }
+
+    #[cfg(feature = "host_lock")]
+    #[cfg(feature = "nxtkb-knobs")]
+    pub(crate) fn append_knobs(&self, target: &mut [u8]) {
+        let mut inner = self.inner.borrow_mut();
+        if inner.row == 4 && inner.col == 10 && target.len() == 32 {
+            inner.knob_trace.write(embassy_time::Instant::now().as_millis(), &mut target[8..]);
+        }
     }
 
     #[cfg(feature = "host_lock")]

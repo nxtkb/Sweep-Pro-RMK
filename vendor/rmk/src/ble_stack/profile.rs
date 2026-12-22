@@ -86,6 +86,7 @@ impl<const PROFILES: usize> ProfileManager<PROFILES> {
             set_ble_bonded(profile, manager.bond_info(profile).is_some());
         }
         select_ble_profile(selected);
+        crate::ble::routes::refresh(&manager);
         manager
     }
 
@@ -104,9 +105,11 @@ impl<const PROFILES: usize> ProfileManager<PROFILES> {
 
     /// Mark `profile` as awaiting pairing. `None` clears the currently marked profile's pairing state.
     pub(crate) fn set_pairing(&self, profile: Option<u8>) {
+        if self.pairing.get() == profile { return; }
         for profile in [self.pairing.replace(profile), profile].into_iter().flatten() {
             set_ble_bonded(profile, self.bond_info(profile).is_some());
         }
+        crate::ble::routes::refresh(self);
     }
 
     /// Whether `identity` is the host of any profile's live bond.
@@ -131,6 +134,7 @@ impl<const PROFILES: usize> ProfileManager<PROFILES> {
             .set(self.pairing.get().filter(|&profile| profile != info.profile));
         set_ble_bonded(info.profile, !info.removed);
         state.sender().send(info);
+        crate::ble::routes::refresh(self);
     }
 
     pub(crate) fn update_profile_cccd_table(
@@ -170,7 +174,13 @@ impl<const PROFILES: usize> ProfileManager<PROFILES> {
                 Either::First((info, _)) => StorageItem::BondInfo(info),
                 Either::Second(()) => StorageItem::ActiveBleProfile(current_profile()),
             };
-            if store(item).await.is_err() {
+            let removed = match &item {
+                StorageItem::BondInfo(info) if info.removed => Some(info.profile),
+                _ => None,
+            };
+            let ok = store(item).await.is_ok();
+            if let Some(i) = removed { crate::ble::routes::deleted(i,ok); }
+            if !ok {
                 error!("Failed to save BLE profile");
             }
         }
@@ -185,6 +195,8 @@ impl<const PROFILES: usize> ProfileManager<PROFILES> {
                 ..Default::default()
             });
             set_ble_bonded(profile, false);
+            crate::ble::routes::deleting(profile);
+            crate::ble::routes::refresh(self);
         }
     }
 

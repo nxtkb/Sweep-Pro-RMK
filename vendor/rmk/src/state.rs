@@ -112,11 +112,23 @@ pub(crate) fn update_status(f: impl FnOnce(&mut ConnectionStatus)) {
         crate::channel::clear_and_release_report_channel(prev_active);
     }
 
+    #[cfg(feature="nxtkb-knobs")]
+    crate::ble::host_os::refresh();
     publish_event(ConnectionStatusChangeEvent(new));
 }
 
 pub fn set_usb_state(s: UsbState) {
-    update_status(|c| c.usb = s);
+    update_status(|c| {
+        #[cfg(feature = "_ble")]
+        if s == UsbState::Configured && matches!(c.usb, UsbState::Enabled | UsbState::Disabled) {
+            if crate::ble::routes::auto_usb() {
+                c.preferred = ConnectionType::Usb;
+            } else if c.decide_active() == Some(ConnectionType::Ble) {
+                c.preferred = ConnectionType::Ble;
+            }
+        }
+        c.usb = s;
+    });
 }
 
 pub(crate) fn set_ble_state(profile: u8, state: BleState) {

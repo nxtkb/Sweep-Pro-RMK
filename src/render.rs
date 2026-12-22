@@ -17,6 +17,7 @@ pub struct VisualState {
     pub ble_connected: bool,
     pub ble_bonded: bool,
     pub ble_profile: u8,
+    pub online: u8,
     pub battery: Option<u8>,
     pub right_battery: Option<u8>,
     pub right_charging: bool,
@@ -82,6 +83,18 @@ impl Frame {
             0,
         );
 
+        // Five ticks under the output tile; a taller tick marks the input host.
+        for i in 0..5u8 {
+            let connected = s.online & (1 << i) != 0;
+            let selected = i == s.ble_profile && !s.usb_selected;
+            for y in (if selected { 25 } else { 27 })..30 {
+                for x in 0..6 {
+                    if connected || y == 29 || (selected && (x == 0 || x == 5 || y == 25)) {
+                        self.0[y * STRIDE + i as usize + 1] &= !(0x40 >> x);
+                    }
+                }
+            }
+        }
         // ZMK hides missing/zero batteries. Both rows share a left edge.
         let icon = |level: Option<u8>, charging: bool| {
             level
@@ -113,8 +126,14 @@ impl Frame {
             0,
             32,
         );
-        let layer = if s.layer < 6 { s.layer as usize } else { 0 };
-        self.tile(include_bytes!("u3b/layers.bin"), layer, (64, 23), 0, 129);
+        if (7..=9).contains(&s.layer) {
+            use embedded_graphics::{mono_font::{ascii::FONT_10X20, MonoTextStyle}, text::Text};
+            let label = ["L7", "L8", "L9"][(s.layer - 7) as usize];
+            Text::new(label, Point::new(4, 146), MonoTextStyle::new(&FONT_10X20, BinaryColor::Off))
+                .draw(self).unwrap();
+        } else {
+            self.tile(include_bytes!("u3b/layers.bin"), s.layer.min(5) as usize, (64, 23), 0, 129);
+        }
         let mods = (s.mods | (s.mods >> 4)) & 15;
         self.tile(
             include_bytes!("u3b/keys.bin"),

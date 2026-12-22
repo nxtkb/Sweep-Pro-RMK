@@ -63,12 +63,25 @@ impl Keyboard<'_> {
         loop {
             // Wait for the next event, but wake up at the earliest pending deadline.
             // `with_deadline` polls the subscriber first, so a queued event is handled first.
-            let event = match self.next_deadline() {
+            let deadline = self.next_deadline();
+            let next = async { match deadline {
                 Some(deadline) => with_deadline(deadline, self.keyboard_event_subscriber.next_message_pure())
                     .await
                     .ok(),
                 None => Some(self.keyboard_event_subscriber.next_message_pure().await),
+            }};
+            #[cfg(feature="nxtkb-knobs")]
+            let event = match embassy_futures::select::select(crate::ble::host_os::CHANGE.wait(),next).await {
+                embassy_futures::select::Either::First(()) => {
+                    let base = crate::ble::host_os::layer();
+                    self.keymap.set_default_layer(base);
+                    self.keymap.deactivate_layer_if_active(1-base);
+                    continue;
+                }
+                embassy_futures::select::Either::Second(event)=>event,
             };
+            #[cfg(not(feature="nxtkb-knobs"))]
+            let event=next.await;
             match event {
                 Some(event) => self.process_inner(event).await,
                 None => self.fire_expired().await,

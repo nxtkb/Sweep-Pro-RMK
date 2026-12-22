@@ -8,7 +8,9 @@ use rmk::types::morse::{MorseMode, MorseProfile};
 
 pub const ROWS: usize = 4;
 pub const COLS: usize = 5;
-pub const LAYERS: usize = 7;
+// Keep all deployed indices (especially the automatic mouse layer at 6).
+const BUILTIN_LAYERS: usize = 7;
+pub const LAYERS: usize = BUILTIN_LAYERS + 3;
 pub const REPORT_ID: u8 = 31;
 const REPORT: KeyAction = KeyAction::Single(Action::User(REPORT_ID));
 const N: KeyAction = KeyAction::No;
@@ -49,7 +51,7 @@ const F_WIN: KeyAction = hrm(H::F, H::LCtrl);
 
 // The left matrix has two unused positions before the three thumb-row switches.
 #[rustfmt::skip]
-const LEFT_KEYS: [[[KeyAction; COLS]; ROWS]; LAYERS] = [
+const LEFT_KEYS: [[[KeyAction; COLS]; ROWS]; BUILTIN_LAYERS] = [
     [
         [key(H::Q), key(H::W), key(H::E), key(H::R), key(H::T)],
         [key(H::A), hrm(H::S, H::LAlt), D_MAC, F_MAC, key(H::G)],
@@ -104,7 +106,7 @@ const MOUSE: KeyAction = KeyAction::Single(Action::LayerToggle(5));
 const TOGGLE_OUTPUT: KeyAction = user(rmk::types::constants::NUM_BLE_PROFILES as u8 + 3);
 
 #[rustfmt::skip]
-const RIGHT_KEYS: [[[KeyAction; COLS]; ROWS]; LAYERS] = [
+const RIGHT_KEYS: [[[KeyAction; COLS]; ROWS]; BUILTIN_LAYERS] = [
     [
         [key(H::Y), key(H::U), key(H::I), key(H::O), key(H::P)],
         [key(H::H), J_MAC, K_MAC, hrm(H::L, H::RAlt), key(H::Backspace)],
@@ -145,9 +147,9 @@ const RIGHT_KEYS: [[[KeyAction; COLS]; ROWS]; LAYERS] = [
 ];
 
 const fn combined_keys() -> [[[KeyAction; COLS * 2]; ROWS]; LAYERS] {
-    let mut keys = [[[N; COLS * 2]; ROWS]; LAYERS];
+    let mut keys = [[[T; COLS * 2]; ROWS]; LAYERS];
     let mut layer = 0;
-    while layer < LAYERS {
+    while layer < BUILTIN_LAYERS {
         let mut row = 0;
         while row < ROWS {
             let mut col = 0;

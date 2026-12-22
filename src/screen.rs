@@ -1,7 +1,7 @@
 use core::fmt::Write;
 
 use embassy_futures::select::{Either4, select4};
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Instant, Timer};
 use rmk::channel::{BLE_REPORT_CHANNEL, USB_REPORT_CHANNEL};
 use rmk::core_traits::Runnable;
 use rmk::event::{
@@ -46,6 +46,14 @@ impl State {
             right_battery: self.right_battery,
             right_charging: self.right_charging,
             ble_profile: self.connection.selected,
+            online: self
+                .connection
+                .ble
+                .iter()
+                .enumerate()
+                .fold(0u8, |m, (i, v)| {
+                    m | (((v.state == BleState::Connected) as u8) << i)
+                }),
             battery: self.battery,
             layer: self.layer,
             caps: self.caps,
@@ -80,7 +88,7 @@ impl Screen {
 }
 
 // Hold only the latest state. Collect events even while the panel is busy.
-static NEXT: embassy_sync::signal::Signal<rmk::RawMutex, VisualState> =
+static NEXT: embassy_sync::signal::Signal<rmk::RawMutex, (VisualState, Instant)> =
     embassy_sync::signal::Signal::new();
 
 impl Runnable for Screen {
@@ -94,24 +102,43 @@ impl Screen {
     async fn worker(&mut self) -> ! {
         Timer::after_millis(500).await;
         let mut valid = false;
-        let mut state = NEXT.wait().await;
+        let (mut state, mut requested) = NEXT.wait().await;
         let mut next = Frame([255; FRAME_SIZE]);
         let mut partial_count = 0u8;
         loop {
-            Timer::after_millis(100).await;
-            state = NEXT.try_take().unwrap_or(state);
+            // A change queued during BUSY has already waited. Do not add
+            // another debounce period when the panel becomes free.
+            let due_at = requested + Duration::from_millis(12);
+            if Instant::now() < due_at {
+                Timer::at(due_at).await;
+            }
             let mut deadline = None;
             for attempt in 0..3 {
                 if let Some(latest) = NEXT.try_take() {
-                    state = latest;
+                    (state, requested) = latest;
                 }
+                let rendering = Instant::now();
                 deadline = crate::ink::draw(&mut next, state);
                 if valid && self.frame.0 == next.0 {
                     break;
                 }
                 let partial = valid && partial_count < PARTIAL_LIMIT;
+                let writing = Instant::now();
+                let queue = (rendering - requested).as_millis() as u32;
+                let draw = (writing - rendering).as_millis() as u32;
                 match self.epd.show(&mut self.frame, &next, partial).await {
-                    Ok(pulse_ms) => {
+                    Ok((pulse_ms, prepare_ms)) => {
+                        record_time(
+                            partial,
+                            true,
+                            [
+                                queue,
+                                draw,
+                                prepare_ms as u32,
+                                pulse_ms as u32,
+                                requested.elapsed().as_millis() as u32,
+                            ],
+                        );
                         // A missing pulse is diagnostic only. Keep existing refresh timing and retries.
                         crate::epd_health::record(Some(pulse_ms));
                         valid = true;
@@ -119,6 +146,11 @@ impl Screen {
                         break;
                     }
                     Err(error) => {
+                        record_time(
+                            partial,
+                            false,
+                            [queue, draw, 0, 0, requested.elapsed().as_millis() as u32],
+                        );
                         crate::epd_health::record(None);
                         valid = false;
                         log::warn!("U3B refresh attempt {} failed: {:?}", attempt + 1, error);
@@ -144,7 +176,9 @@ impl Screen {
             )
             .await
             {
-                state = latest;
+                (state, requested) = latest;
+            } else {
+                requested = Instant::now();
             }
         }
     }
@@ -161,7 +195,7 @@ async fn events() -> ! {
     let mut right_battery = PeripheralBatteryEvent::subscriber();
     let mut auto_due = None;
     let mut sent = state.visual();
-    NEXT.signal(sent);
+    NEXT.signal((sent, Instant::now()));
     loop {
         let display_events = select4(
             async {
@@ -232,7 +266,7 @@ async fn events() -> ! {
         }
         let next = state.visual();
         if next != sent {
-            NEXT.signal(next);
+            NEXT.signal((next, Instant::now()));
             sent = next;
         }
     }
@@ -305,4 +339,18 @@ async fn report_status(state: &State) {
         }
         Timer::after_millis(10).await;
     }
+}
+
+use crate::epd_timing::{History, PACKET};
+use core::cell::RefCell;
+use embassy_sync::blocking_mutex::Mutex;
+
+static TIMES: Mutex<rmk::RawMutex, RefCell<History>> = Mutex::new(RefCell::new(History::new()));
+
+fn record_time(partial: bool, ok: bool, times: [u32; 5]) {
+    TIMES.lock(|store| store.borrow_mut().record(partial, ok, times));
+}
+
+pub fn read_time(slot: usize) -> [u8; PACKET] {
+    TIMES.lock(|store| store.borrow().read(slot))
 }

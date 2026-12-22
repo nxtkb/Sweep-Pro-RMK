@@ -88,6 +88,11 @@ impl ConnectionStatus {
     /// USB remains routable for remote wakeup, so it participates in the same
     /// preference tie-break as configured USB.
     pub fn decide_active(&self) -> Option<ConnectionType> {
+        // Do not leak input to the USB configuration host while waiting for a BLE target.
+        #[cfg(feature = "_ext_adv")]
+        if self.preferred == ConnectionType::Ble && !self.ble_ready() {
+            return None;
+        }
         match (self.usb_ready(), self.ble_ready()) {
             (true, false) => Some(ConnectionType::Usb),
             (false, true) => Some(ConnectionType::Ble),
@@ -115,6 +120,9 @@ mod tests {
     #[test]
     fn decide_active_only_usb_ready() {
         let s = status(UsbState::Configured, BleState::Inactive, ConnectionType::Ble);
+        #[cfg(feature = "_ext_adv")]
+        assert_eq!(s.decide_active(), None);
+        #[cfg(not(feature = "_ext_adv"))]
         assert_eq!(s.decide_active(), Some(ConnectionType::Usb));
     }
 
@@ -141,6 +149,9 @@ mod tests {
     #[test]
     fn suspended_usb_stays_routable_for_remote_wakeup() {
         let s = status(UsbState::Suspended, BleState::Advertising, ConnectionType::Ble);
+        #[cfg(feature = "_ext_adv")]
+        assert_eq!(s.decide_active(), None);
+        #[cfg(not(feature = "_ext_adv"))]
         assert_eq!(s.decide_active(), Some(ConnectionType::Usb));
         assert!(s.usb_ready());
     }
