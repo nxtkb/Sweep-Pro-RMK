@@ -75,7 +75,7 @@ pub(crate) fn parse_keyboard_mod(item_mod: syn::ItemMod) -> TokenStream2 {
     let name_len = identity.product_name.len();
     let profiles = rmk_types::constants::NUM_BLE_PROFILES;
     let suffix_len = if rmk_types::constants::BLE_PROFILE_NAME_SUFFIX && profiles > 0 {
-        format!("_{profiles}").len()
+        format!(" BT{profiles}").len()
     } else {
         0
     };

@@ -41,5 +41,6 @@ map = """
 subs = 3
 
 [ble]
+profile_name_suffix = true
 enabled = true
 max_connections = 3

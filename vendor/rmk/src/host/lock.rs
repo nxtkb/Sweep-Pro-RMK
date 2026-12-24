@@ -11,6 +11,8 @@ use crate::keymap::KeyMap;
 /// Unlock gate. Interior mutability lets protocol handlers update it through a
 /// shared reference without holding a borrow across an `.await` point.
 pub(crate) struct HostLock<'a> {
+    #[cfg(feature="nx_update")]
+    pub presence: crate::split::presence::Gate,
     unlocked: Cell<bool>,
     unlocking: Cell<bool>,
     last_poll: Cell<Instant>,
@@ -27,6 +29,8 @@ impl<'a> HostLock<'a> {
     pub fn new(unlock_keys: &'a [(u8, u8)], keymap: &'a KeyMap<'a>, insecure: bool, window: Duration) -> Self {
         Self {
             unlocked: Cell::new(insecure),
+            #[cfg(feature="nx_update")]
+            presence: Default::default(),
             unlocking: Cell::new(false),
             last_poll: Cell::new(Instant::MIN),
             insecure,
@@ -73,6 +77,8 @@ impl<'a> HostLock<'a> {
     }
 
     pub fn lock(&self) {
+        #[cfg(feature="nx_update")]
+        self.presence.close();
         self.unlocked.set(false);
     }
 

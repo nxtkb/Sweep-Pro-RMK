@@ -18,7 +18,7 @@ const PCB: u8 = if cfg!(feature = "nxtkb-classic") {
 } else {
     2
 };
-pub const BUILD: u8 = 64;
+pub const BUILD: u8 = if cfg!(feature = "nxtkb-classic") { 71 } else { 70 };
 static USB_BOOT: Signal<RawMutex, ()> = Signal::new();
 static REQUEST: Signal<RawMutex, (Instant, bool, Record)> = Signal::new();
 pub(crate) static ANSWER: Signal<RawMutex, Record> = Signal::new();
@@ -242,7 +242,9 @@ impl RequestHandler for Update {
             && self
                 .last
                 .take()
-                .is_some_and(|(t, p)| t.elapsed().as_millis() < 3000 && data == p)
+                .is_some_and(|(t, p)| t.elapsed().as_millis() < 3000 && data.len() == 32
+                    && data[..22] == p[..22] && data[30..] == p[30..]
+                    && super::presence::take_usb(&data[22..30]))
         {
             USB_BOOT.signal(());
             OutResponse::Accepted

@@ -88,6 +88,9 @@ pub(crate) fn name(id: u8, data: &[u8]) {
     out[..n].copy_from_slice(&bytes[..n]);
     super::host_os::hint(id, &out);
     NAMES.lock(|v| v.borrow_mut()[id as usize] = out);
+    if out[0] != 0 {
+        update_names(|rows| rows[id as usize][6..].copy_from_slice(&out));
+    }
 }
 pub(crate) fn snapshot() -> ([u8; 16], Names) {
     (report(), NAMES.lock(|v| *v.borrow()))
@@ -98,8 +101,47 @@ static PEERS: [AtomicU8; 5] = [const { AtomicU8::new(0) }; 5];
 static PENDING: AtomicU8 = AtomicU8::new(0);
 static FAILED: AtomicU8 = AtomicU8::new(0);
 static VERSION: AtomicU8 = AtomicU8::new(0);
-pub(crate) static BLOCKED_BY: AtomicU8 = AtomicU8::new(0);
+#[path = "pairing_attempt.rs"]
+mod pairing_attempt;
+use pairing_attempt::Attempts;
+static ATTEMPTS: embassy_sync::blocking_mutex::Mutex<RawMutex, core::cell::RefCell<Attempts>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(Attempts::new()));
+pub static PAIRING_CHANGED: Signal<RawMutex, ()> = Signal::new();
+
+pub(crate) fn blocked_by(slot: u8) {
+    let now = embassy_time::Instant::now().as_millis();
+    if ATTEMPTS.lock(|v| v.borrow_mut().update(slot, now)) {
+        PAIRING_CHANGED.signal(());
+    }
+}
+
+pub fn pairing_notice() -> Option<(u8, u8, [u8; 24], u32)> {
+    let (slot, sequence) = ATTEMPTS.lock(|v| {
+        let a = v.borrow();
+        (a.slot, a.sequence)
+    });
+    let bound = slot.checked_sub(1)?;
+    let selected = state::current_connection_status().selected;
+    let name = *links_page().1.get(bound as usize)?;
+    Some((selected, bound, name, sequence))
+}
 pub(crate) fn refresh<const N: usize>(manager: &crate::ble_stack::profile::ProfileManager<N>) {
+    update_names(|rows| {
+        for (i,row) in rows.iter_mut().enumerate() {
+            if manager.is_pairing(i as u8) { continue; }
+            if let Some(bond) = manager.bond_info(i as u8) {
+                let addr = bond.info.identity.addr.addr.raw();
+                if row[..6] != addr[..] {
+                    row.fill(0);
+                    row[..6].copy_from_slice(addr);
+                    let name = NAMES.lock(|v| v.borrow()[i]);
+                    row[6..].copy_from_slice(&name);
+                }
+            } else {
+                row.fill(0);
+            }
+        }
+    });
     let mut groups = [0u8; 5];
     for i in 0..N.min(5) {
         if let Some(a) = manager.bond_info(i as u8) {
@@ -131,7 +173,12 @@ pub(crate) fn deleting(i: u8) {
 }
 pub(crate) fn deleted(i: u8, ok: bool) {
     if i < 5 {
-        if ok { super::host_os::clear(i); }
+        if ok {
+            super::host_os::clear(i);
+            if report()[9] & (1 << i) == 0 {
+                update_names(|rows| rows[i as usize].fill(0));
+            }
+        }
         if !ok {
             FAILED.fetch_or(1 << i, Relaxed);
         }
@@ -145,6 +192,49 @@ pub(crate) fn managed() -> ([u8; 16], Names, [u8; 9]) {
     meta[5] = PENDING.load(Relaxed);
     meta[6] = FAILED.load(Relaxed);
     meta[7] = VERSION.load(Relaxed);
-    meta[8] = BLOCKED_BY.load(Relaxed);
+    meta[8] = ATTEMPTS.lock(|v| v.borrow().slot);
     (b, names, meta)
+}
+
+// Persist separately from bonds. The first six bytes identify the peer locally;
+// only display names ever enter the LINKS report.
+pub type NameRows = [[u8; 30]; 5];
+static REMEMBERED: embassy_sync::blocking_mutex::Mutex<RawMutex, core::cell::RefCell<NameRows>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new([[0;30];5]));
+pub static NAMES_CHANGED: Signal<RawMutex, ()> = Signal::new();
+pub fn restore_names(rows: NameRows) {
+    REMEMBERED.lock(|v| *v.borrow_mut() = rows);
+}
+pub fn remembered() -> NameRows {
+    REMEMBERED.lock(|v| *v.borrow())
+}
+fn update_names(f: impl FnOnce(&mut NameRows)) {
+    let mut rows = remembered();
+    let before = rows;
+    f(&mut rows);
+    if before != rows {
+        restore_names(rows);
+        NAMES_CHANGED.signal(());
+    }
+}
+
+pub fn links_page() -> ([u8;16], Names, [u8;8]) {
+    let (b,mut names) = snapshot();
+    let rows = remembered();
+    for i in 0..5 {
+        if b[9] & (1<<i) != 0 && names[i][0] == 0 {
+            names[i].copy_from_slice(&rows[i][6..]);
+        }
+    }
+    let mut notice = [0;8];
+    ATTEMPTS.lock(|v| {
+        let a = v.borrow();
+        let age = embassy_time::Instant::now().as_millis().saturating_sub(a.started);
+        if a.slot != 0 && age < 5000 {
+            notice[0] = a.slot;
+            notice[1..5].copy_from_slice(&a.sequence.to_le_bytes());
+            notice[5..7].copy_from_slice(&(age as u16).to_le_bytes());
+        }
+    });
+    (b,names,notice)
 }

@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 APP_START = 0x26000
-APP_END = 0xD0000
+APP_END = 0xAD000  # nice!nano 0.6.0 USER_FLASH_END, exclusive
 FAMILY = 0xADA52840
 FLASH_PAYLOAD = 256
 BLOCK_SIZE = 512

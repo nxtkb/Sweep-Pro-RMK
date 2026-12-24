@@ -8,6 +8,6 @@ for side,role in enumerate(['Left','Right']):
  data=Path('dist/unified/Left-Classic/Sweep-Pro-'+role+('-Classic' if side==0 else '')+'.uf2').read_bytes()
  raw=verify_uf2(data)
  assert raw.count(b'NXRM'+bytes([1,2,1,side,0,0,version,0xa5]))==1
- assert 0x26000+len(raw)<=0xd0000
+ assert 0x26000+len(raw)<=0xad000
  print(role,version,hex(0x26000+len(raw)))
  (out/f'Sweep-Pro-Classic-{role}-{version}.uf2').write_bytes(data)

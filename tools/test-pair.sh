@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p target/pair-tests
-for test in epd_timing epd_health ink_clock ink_typing ink_book ink_zh ink_trackpad pad_health; do
+for test in battery_tiles epd_timing epd_health ink_links ink_clock ink_typing ink_book ink_zh ink_trackpad pad_health; do
     rustc --edition 2024 --test "src/$test.rs" -o "target/pair-tests/$test"
     "target/pair-tests/$test"
 done
@@ -18,3 +18,5 @@ rustc --edition 2024 --test tools/ink-wire-tests.rs -o target/pair-tests/ink_wir
 target/pair-tests/ink_wire
 rustc --edition 2024 --test tools/profile-tests.rs -o target/pair-tests/profiles
 target/pair-tests/profiles
+rustc --edition 2024 --test vendor/rmk/src/ble/pairing_attempt.rs -o target/pair-tests/pairing_attempt
+target/pair-tests/pairing_attempt

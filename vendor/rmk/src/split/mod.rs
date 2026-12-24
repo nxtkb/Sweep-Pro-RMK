@@ -12,6 +12,10 @@ pub mod central;
 #[cfg(feature="nx_update")]
 pub mod update;
 #[cfg(feature="nx_update")]
+mod taps;
+#[cfg(feature="nx_update")]
+pub(crate) mod presence;
+#[cfg(feature="nx_update")]
 mod pair;
 #[cfg(feature = "dfu_split")]
 pub(crate) mod dfu;

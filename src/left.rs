@@ -12,6 +12,7 @@ mod ink_wire;
 mod keymap;
 mod pad_store;
 mod radio;
+mod pairing_notice;
 mod render;
 mod screen;
 
@@ -169,7 +170,7 @@ async fn main(spawner: Spawner) {
         },
         storage_config: radio::STORAGE,
         lock_config: rmk::config::LockConfig {
-            unlock_keys: &[(3, 3), (3, 6), (1, 7)],
+            unlock_keys: &[],
             insecure: false,
             write_requires_unlock: false,
         },

@@ -7,17 +7,20 @@ use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
 use nrf_mpsl::Flash;
 use rmk::{RawMutex, core_traits::Runnable};
 
-#[path = "ink_trackpad.rs"]
-mod trackpad;
 #[path = "ink_clock.rs"]
 mod clock;
+#[path = "ink_trackpad.rs"]
+mod trackpad;
 #[path = "ink_typing.rs"]
 mod typing;
 static TYPING: Mutex<RawMutex, typing::Stats> = Mutex::new(typing::Stats::new());
 use embassy_time::Instant;
 static CLOCK: Mutex<RawMutex, Option<clock::Clock>> = Mutex::new(None);
 
-const SLOT: u32 = 0x6000;
+#[path = "ink_links.rs"]
+mod links;
+use crate::ink_book::{HIGH, LEGACY, NAMES, decode_names, encode_names, next_bank};
+use rmk::ble::routes;
 static ACTIVE: Mutex<RawMutex, Book> = Mutex::new(Book::new());
 pub static CHANGED: Signal<RawMutex, ()> = Signal::new();
 static COMMIT: Signal<RawMutex, ()> = Signal::new();
@@ -44,6 +47,12 @@ pub fn advance() {
 
 pub fn draw(out: &mut Frame, state: VisualState) -> Option<u64> {
     let book = ACTIVE.try_lock().unwrap();
+    if book.links() {
+        let (status, names, _) = routes::links_page();
+        links::draw(&mut out.0, &status, &names);
+        // Poll only this page. The screen task skips unchanged frames.
+        return Some(Instant::now().as_millis() + 1000);
+    }
     if let Some((layout, template)) = book.trackpad_template() {
         let (config, health, expiry) = rmk::split::pad::display();
         out.0.copy_from_slice(template);
@@ -140,7 +149,9 @@ pub fn monitor(packet: &[u8]) -> Option<[u8; 4]> {
     static RX: Mutex<RawMutex, Receiver> = Mutex::new(Receiver::new());
     let mut book = ACTIVE.try_lock().ok()?;
     let (reply, changed) = RX.try_lock().ok()?.accept(&mut book, packet)?;
-    if changed { CHANGED.signal(()); }
+    if changed {
+        CHANGED.signal(());
+    }
     Some(reply)
 }
 
@@ -217,7 +228,7 @@ impl embassy_usb::device::Handler for Control {
         if buf.len() < 12 || req.length != 12 || req.value != 0 {
             return Some(InResponse::Rejected);
         }
-        buf[..12].copy_from_slice(b"INK1\x02\x06\x98\x98\0\0\0\0");
+        buf[..12].copy_from_slice(b"INK1\x02\x0a\x98\x98\0\0\0\0");
         if let Ok(stage) = STAGING.try_lock() {
             buf[4] = stage.status;
             buf[8..12].copy_from_slice(&stage.checksum.to_le_bytes());
@@ -230,19 +241,22 @@ pub struct Store<'a> {
     flash: Partition<'a, RawMutex, Flash<'static>>,
     generation: u32,
     slot: u32,
+    names_generation: u32,
 }
 
 impl<'a> Store<'a> {
     pub fn new(shared: &'a Mutex<RawMutex, Flash<'static>>) -> Self {
         Self {
-            flash: Partition::new(shared, 0xd0000, 2 * SLOT),
+            flash: Partition::new(shared, 0xd0000, 0x18000),
             generation: 0,
-            slot: SLOT,
+            slot: 0,
+            names_generation: 0,
         }
     }
     pub async fn restore(&mut self) {
         let mut stage = STAGING.lock().await;
-        for base in [0, SLOT] {
+        self.restore_names().await;
+        for base in [0, LEGACY, HIGH] {
             let mut header = [0; 20];
             if self.flash.read(base, &mut header).await.is_err()
                 || &header[..4] != b"INK1"
@@ -252,7 +266,10 @@ impl<'a> Store<'a> {
             }
             let generation = word(&header[4..]);
             let length = word(&header[8..]) as usize;
-            if generation <= self.generation || length > MAX {
+            if generation <= self.generation
+                || length > MAX
+                || (base == LEGACY && length + 20 > 0x6000)
+            {
                 continue;
             }
             let bytes = &mut stage.bytes[..length];
@@ -266,6 +283,41 @@ impl<'a> Store<'a> {
             }
         }
     }
+    async fn restore_names(&mut self) {
+        for bank in 0..2 {
+            let mut record = [0u8; 164];
+            if self
+                .flash
+                .read(NAMES + bank * 4096, &mut record)
+                .await
+                .is_err()
+            {
+                continue;
+            }
+            let Some((generation, rows)) = decode_names(&record) else {
+                continue;
+            };
+            if generation <= self.names_generation {
+                continue;
+            }
+            routes::restore_names(rows);
+            self.names_generation = generation;
+        }
+    }
+    async fn save_names(&mut self) -> Result<(), ()> {
+        let generation = self.names_generation.checked_add(1).ok_or(())?;
+        let base = NAMES + (generation % 2) * 4096;
+        let record = encode_names(generation, routes::remembered());
+        self.flash.erase(base, base + 4096).await.map_err(|_| ())?;
+        self.flash.write(base, &record).await.map_err(|_| ())?;
+        let mut verify = [0; 164];
+        self.flash.read(base, &mut verify).await.map_err(|_| ())?;
+        if record != verify {
+            return Err(());
+        }
+        self.names_generation = generation;
+        Ok(())
+    }
     async fn save(&mut self, data: &[u8], checksum: u32) -> Result<(), ()> {
         if !valid(data) || crc(data) != checksum {
             return Err(());
@@ -276,7 +328,7 @@ impl<'a> Store<'a> {
         {
             return Ok(());
         }
-        let base = SLOT - self.slot;
+        let base = next_bank(self.slot);
         let generation = self.generation.checked_add(1).ok_or(())?;
         let mut header = [0; 20];
         header[..4].copy_from_slice(b"INK1");
@@ -320,7 +372,14 @@ impl<'a> Store<'a> {
 impl Runnable for Store<'_> {
     async fn run(&mut self) -> ! {
         loop {
-            COMMIT.wait().await;
+            use embassy_futures::select::{Either, select};
+            if let Either::Second(_) = select(COMMIT.wait(), routes::NAMES_CHANGED.wait()).await {
+                if self.save_names().await.is_err() {
+                    embassy_time::Timer::after_secs(2).await;
+                    routes::NAMES_CHANGED.signal(());
+                }
+                continue;
+            }
             let mut stage = STAGING.lock().await;
             let data = &stage.bytes[..stage.length];
             if stage.live {

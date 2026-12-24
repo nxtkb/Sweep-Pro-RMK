@@ -300,6 +300,10 @@ where
                         {
                             self.rescan_needed = true;
                         }
+                        #[cfg(feature="nx_update")]
+                        if crate::split::presence::edge(row_idx + ROW_OFFSET, col_idx + COL_OFFSET, self.key_states[col_idx][row_idx].pressed) {
+                            continue;
+                        }
                         // Pull it back to low before returning
                         if let Some(out_pin) = self.get_output_pins_mut().get_mut(out_idx) {
                             out_pin.set_low().ok();

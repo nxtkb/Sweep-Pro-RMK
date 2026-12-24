@@ -514,7 +514,7 @@ async fn run_ble_keyboard<
                 Either3::Second(Either::First(action)) => {
                     use crate::channel::BleProfileAction::{ClearBond, Disconnect, Next, Previous, Switch};
 
-                    routes::BLOCKED_BY.store(0, Relaxed);
+                    routes::blocked_by(0);
                     let last_host = crate::NUM_BLE_PROFILES.saturating_sub(1) as u8;
                     let target = match action {
                         Switch(target) | Disconnect(target) => target,
@@ -618,12 +618,12 @@ async fn run_ble_keyboard<
                     i != profile_id && profile_manager.bond_info(i)
                         .is_some_and(|b| b.info.identity.match_identity(&peer))
                 }) {
-                    routes::BLOCKED_BY.store(other+1,Relaxed);
+                    routes::blocked_by(other + 1);
                     disconnect(&gatt_conn).await;
                     continue;
                 }
             }
-            routes::BLOCKED_BY.store(0,Relaxed);
+            routes::blocked_by(0);
             if let Err(e) = conn.set_bondable(true) {
                 error!("Set bondable error: {:?}", e);
                 continue;

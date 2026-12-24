@@ -89,7 +89,10 @@ impl Server<'_> {
     pub(super) fn new_keyboard(product_name: &'static str) -> Result<Self, &'static str> {
         if BLE_PROFILE_NAME_SUFFIX {
             let mut server = Self::new(AttributeTable::new());
-            server.profile_name.product_name = product_name;
+            server.profile_name.product_name = match product_name {
+                "Sweep Pro RMK" => "SweepPro RMK",
+                other => other,
+            };
             return Ok(server);
         }
         Self::new_with_config(GapConfig::Peripheral(PeripheralConfig {
@@ -124,7 +127,7 @@ impl Server<'_> {
             let mut name =
                 heapless::String::try_from(self.profile_name.product_name).expect("product name is too long for BLE");
             if (slot as usize) < crate::NUM_BLE_PROFILES {
-                write!(name, "_{}", slot + 1).expect("product name including BLE profile suffix exceeds 16 bytes");
+                write!(name, " BT{}", slot + 1).expect("product name including BLE profile suffix exceeds 16 bytes");
             }
             name
         })

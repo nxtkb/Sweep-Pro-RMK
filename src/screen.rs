@@ -105,6 +105,7 @@ impl Screen {
         let (mut state, mut requested) = NEXT.wait().await;
         let mut next = Frame([255; FRAME_SIZE]);
         let mut partial_count = 0u8;
+        let mut notice = crate::pairing_notice::Notice::default();
         loop {
             // A change queued during BUSY has already waited. Do not add
             // another debounce period when the panel becomes free.
@@ -118,7 +119,9 @@ impl Screen {
                     (state, requested) = latest;
                 }
                 let rendering = Instant::now();
-                deadline = crate::ink::draw(&mut next, state);
+                deadline = notice.draw(
+                    &mut next, state, rendering.as_millis(), rmk::ble::routes::pairing_notice(),
+                ).or_else(|| crate::ink::draw(&mut next, state));
                 if valid && self.frame.0 == next.0 {
                     break;
                 }
@@ -170,7 +173,9 @@ impl Screen {
             };
             if let Either4::First(latest) = select4(
                 NEXT.wait(),
-                crate::ink::CHANGED.wait(),
+                embassy_futures::select::select(
+                    crate::ink::CHANGED.wait(), rmk::ble::routes::PAIRING_CHANGED.wait(),
+                ),
                 due,
                 rmk::split::pad::DISPLAY.wait(),
             )

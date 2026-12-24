@@ -91,20 +91,25 @@ impl<'a> RynkService<'a> {
         tx: &mut W,
     ) -> Result<bool, W::Error> {
         let cmd = msg.header().cmd;
-        #[cfg(feature="nx_update")]
-        let mut ota = false;
         let result = match cmd {
             #[cfg(feature="nx_update")]
-            _ if matches!(cmd.raw(),0x5848 | 0x5849) => {
+            _ if cmd.raw() == 0x5851 => {
+                let response = match msg.decode_request::<[u8;10]>() {
+                    Ok(request) => locker.presence.poll(request).await,
+                    Err(err) => Err(err),
+                };
+                response.and_then(|count| msg.encode_response(&count))
+            }
+            #[cfg(feature="nx_update")]
+            _ if cmd.raw() == 0x5848 => {
                 use crate::split::update;
-                let boot = cmd.raw()==0x5849;
                 let result = match msg.decode_request::<[u8;16]>() {
-                    _ if boot && !locker.is_unlocked() => Err(RynkError::Locked),
-                    Ok(expected) if expected[2]==1 => update::remote(expected,boot).await,
-                    Ok(expected) if expected[2]==0 && (!boot || expected==update::local(0)) => {
-                        ota=boot;
-                        Ok(update::local(0))
+                    Ok(expected) if expected[2]==1 => {
+                        let mut query = [0;16];
+                        query[2] = 1;
+                        update::remote(query,false).await
                     },
+                    Ok(expected) if expected[2]==0 => Ok(update::local(0)),
                     _ => Err(RynkError::Invalid),
                 };
                 result.and_then(|id|msg.encode_response(&id))
@@ -118,11 +123,18 @@ impl<'a> RynkService<'a> {
                 .and_then(|_| msg.encode_response(&crate::split::update::binding_status())),
             _ if cmd.raw() == 0x5847 => msg.decode_request::<()>()
                 .and_then(|_| msg.encode_response(&NXTKB_DEVICE_INFO)),
+            #[cfg(feature="nx_update")]
+            _ if (cmd == Cmd::SetMacro || self.requires_unlock(cmd))
+                && !locker.presence.permits(cmd, msg.decode_request::<u8>().ok()) => Err(RynkError::Locked),
+            #[cfg(not(feature="nx_update"))]
             _ if self.requires_unlock(cmd) && !locker.is_unlocked() => Err(RynkError::Locked),
             #[cfg(feature = "_ble")]
             _ if cmd.raw() == 0x5846 => msg.decode_request::<[u8;2]>()
                 .and_then(crate::ble::host_os::command)
                 .and_then(|b|msg.encode_response(&b)),
+            #[cfg(feature = "_ble")]
+            _ if cmd.raw() == 0x584c => msg.decode_request::<()>()
+                .and_then(|_| msg.encode_response(&crate::ble::routes::links_page())),
             #[cfg(feature = "_ble")]
             _ if cmd.raw() == 0x5845 => msg.decode_request::<()>()
                 .and_then(|_| msg.encode_response(&crate::ble::routes::managed())),
@@ -205,8 +217,6 @@ impl<'a> RynkService<'a> {
         match result {
             Ok(()) => {
                 tx.write_all(msg.frame()).await?;
-                #[cfg(feature="nx_update")]
-                if ota { crate::split::update::reboot(true).await; }
                 Ok(true)
             }
             Err(error) => {

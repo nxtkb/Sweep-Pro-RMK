@@ -55,6 +55,9 @@ impl DrawTarget for Frame {
         Ok(())
     }
 }
+#[path = "battery_tiles.rs"]
+mod battery_tiles;
+
 impl Frame {
     fn tile(&mut self, sheet: &[u8], idx: usize, (w, h): (usize, usize), x: i32, y: i32) {
         let len = w * h / 8;
@@ -112,8 +115,8 @@ impl Frame {
         let widest = rows.iter().flatten().map(|&i| widths[i]).max().unwrap_or(0);
         for (row, i) in rows.into_iter().flatten().enumerate() {
             self.tile(
-                include_bytes!("u3b/battery.bin"),
-                i,
+                &battery_tiles::unpack(i),
+                0,
                 (64, 14),
                 88 + i32::from(widths[i]) - i32::from(widest),
                 14 * row as i32,

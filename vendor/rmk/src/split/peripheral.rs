@@ -137,11 +137,12 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                         }
                         #[cfg(feature="nx_update")]
                         SplitMessage::NxQuery(boot, expected) => {
+                            if boot || (expected[..3] == super::presence::USB_PREFIX && !super::presence::accept_peer(&expected)) {
+                                continue;
+                            }
                             let mut id = super::update::local(1);
                             id[14..].copy_from_slice(&expected[14..]);
-                            if (!boot || expected == id) && self.split_driver.write(&SplitMessage::NxReply(id)).await.is_ok() && boot {
-                                super::update::reboot(true).await;
-                            }
+                            let _ = self.split_driver.write(&SplitMessage::NxReply(id)).await;
                         }
                         SplitMessage::ConnectionStatus(status) => {
                             trace!("Received central connection status: {:?}", status);
