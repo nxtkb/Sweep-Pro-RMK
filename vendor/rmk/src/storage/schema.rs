@@ -347,6 +347,13 @@ const PROFILE: (u32, u32) = {
 #[cfg(not(all(feature = "nx_update", feature = "nrf52840_ble", feature = "host", feature = "split", not(feature = "dongle"), feature = "nxtkb-knobs", not(feature = "nxtkb-classic"))))]
 const PROFILE: (u32, u32) = (LEGACY_HASH, LEGACY_HASH);
 pub(crate) const SCHEMA_HASH: u32 = PROFILE.0;
+#[cfg(all(feature = "nx_update", feature = "nxtkb-classic", feature = "nxtkb-knobs", feature = "host", feature = "split", feature = "nrf52840_ble", not(feature = "dongle")))]
+#[path = "classic.rs"]
+mod classic;
 pub(crate) fn compatible(id: u32) -> bool {
+    #[cfg(all(feature = "nx_update", feature = "nxtkb-classic", feature = "nxtkb-knobs", feature = "host", feature = "split", feature = "nrf52840_ble", not(feature = "dongle")))]
+    if classic::compatible(cfg!(feature = "usb_log"), SCHEMA_HASH, id) {
+        return true;
+    }
     id == SCHEMA_HASH || id == PROFILE.1
 }

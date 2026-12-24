@@ -116,6 +116,11 @@ pub async fn new_storage_without_keymap<F: AsyncNorFlash>(flash: F, storage_conf
     Storage::new(flash, &storage_config).await
 }
 
+use core::sync::atomic::{AtomicU32, Ordering as MemOrder};
+static DETECTED: AtomicU32 = AtomicU32::new(0);
+pub(crate) fn schema_report() -> (u32,u32,bool) {
+    (DETECTED.load(MemOrder::Acquire),SCHEMA_HASH,writable())
+}
 static PROTECTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub(crate) fn writable() -> bool {
     !PROTECTED.load(core::sync::atomic::Ordering::Acquire)
@@ -238,6 +243,12 @@ impl<F: AsyncNorFlash> Storage<F> {
         if stored.is_err() && !storage_config.clear_storage {
             stored = storage.fetch(StorageKey::StorageConfig).await;
         }
+        DETECTED.store(match &stored {
+            Ok(Some(StorageValue::StorageConfig(id))) => *id,
+            Ok(None) => 0,
+            Ok(Some(_)) => 1,
+            Err(_) => 2,
+        }, MemOrder::Release);
         // Never decode an unknown schema or destroy settings because of a failed
         // read. Keep USB and explicit factory reset available for recovery.
         if cfg!(feature = "nx_update") && !storage_config.clear_storage {
@@ -267,7 +278,7 @@ impl<F: AsyncNorFlash> Storage<F> {
             {
                 storage.clear_layout = storage_config.clear_layout;
                 // Only a reviewed capacity increase needs to retag the store.
-                if matches!(stored, Ok(Some(StorageValue::StorageConfig(old))) if old != SCHEMA_HASH) {
+                if matches!(stored, Ok(Some(StorageValue::StorageConfig(old))) if !cfg!(feature = "nxtkb-classic") && old != SCHEMA_HASH) {
                     if storage.put(StorageItem::StorageConfig(SCHEMA_HASH)).await.is_err() {
                         storage.protect();
                     }

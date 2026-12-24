@@ -541,7 +541,7 @@ impl<D: Driver<'static>, S: HostSession> Runnable for UsbTransport<'_, D, S> {
         let logger_task = core::future::pending::<()>();
 
         #[cfg(feature="nx_update")]
-        let usb_device_task = embassy_futures::join::join(usb_device_task,crate::split::update::usb_reset());
+        let usb_device_task = embassy_futures::join::join(usb_device_task,crate::split::update::usb_reset(0));
         join5(usb_device_task, writer_task, led_task, host_task, logger_task).await;
         unreachable!("UsbTransport sub-tasks must run forever");
     }
@@ -587,7 +587,7 @@ pub async fn run_peripheral_usb<D: Driver<'static>>(driver: D, config: DeviceCon
     #[cfg(feature="nx_update")]
     crate::split::update::register(&mut builder, 1);
     #[cfg(feature="nx_update")]
-    let logger_fut = embassy_futures::join::join(logger_fut,crate::split::update::usb_reset());
+    let logger_fut = embassy_futures::join::join(logger_fut,crate::split::update::usb_reset(1));
     let mut usb_device = builder.build();
 
     ::embassy_futures::join::join(usb_device.run(), logger_fut).await;

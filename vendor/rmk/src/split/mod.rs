@@ -11,6 +11,8 @@ pub mod ble;
 pub mod central;
 #[cfg(feature="nx_update")]
 pub mod update;
+#[cfg(feature="nx_update")]
+mod pair;
 #[cfg(feature = "dfu_split")]
 pub(crate) mod dfu;
 /// Common abstraction layer of split driver
@@ -117,6 +119,8 @@ pub(crate) enum SplitMessage {
     NxQuery(bool,[u8;16]),
     #[cfg(feature="nx_update")]
     NxReply([u8;16]),
+    #[cfg(feature="nx_update")]
+    NxIdentity([u8;12]),
 }
 
 // -----------------------------------------------------------------------

@@ -51,7 +51,10 @@ impl Adv<'_> {
                 AdStructure::Flags(BR_EDR_NOT_SUPPORTED),
                 AdStructure::ManufacturerSpecificData {
                     company_identifier: RMK_ADV_COMPANY_ID,
+                    #[cfg(not(feature="nx_update"))]
                     payload: &[SPLIT_PERIPHERAL, id],
+                    #[cfg(feature="nx_update")]
+                    payload: &[SPLIT_PERIPHERAL,id,1,2],
                 },
             ],
             Self::DongleSeeking => &[
