@@ -118,6 +118,7 @@ pub(crate) fn update_status(f: impl FnOnce(&mut ConnectionStatus)) {
 }
 
 pub fn set_usb_state(s: UsbState) {
+    crate::sleep::usb_change(s);
     update_status(|c| {
         #[cfg(feature = "_ble")]
         if s == UsbState::Configured && matches!(c.usb, UsbState::Enabled | UsbState::Disabled) {

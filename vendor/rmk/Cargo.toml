@@ -157,6 +157,7 @@ rp2040 = [
 
 ## Enable feature if you're using Adafruit nRF52 bootloader and want bootloader jumping key
 adafruit_bl = ["_nrf"]
+nx_update = ["adafruit_bl","rynk","split"]
 
 ## Enable feature if you're using the ZSA Voyager ignition DFU bootloader
 zsa_voyager_bl = []

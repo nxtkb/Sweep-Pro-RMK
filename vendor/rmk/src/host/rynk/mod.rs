@@ -3,6 +3,7 @@
 //! `RynkService` dispatches requests against the keyboard state. Each connection
 //! owns its framing, authorization and topic subscriptions until disconnection.
 
+mod config_stamp;
 mod handlers;
 mod topics;
 
@@ -90,8 +91,28 @@ impl<'a> RynkService<'a> {
         tx: &mut W,
     ) -> Result<bool, W::Error> {
         let cmd = msg.header().cmd;
+        #[cfg(feature="nx_update")]
+        let mut ota = false;
         let result = match cmd {
+            #[cfg(feature="nx_update")]
+            _ if matches!(cmd.raw(),0x5848 | 0x5849) => {
+                use crate::split::update;
+                let boot = cmd.raw()==0x5849;
+                let result = match msg.decode_request::<[u8;16]>() {
+                    _ if boot && !locker.is_unlocked() => Err(RynkError::Locked),
+                    Ok(expected) if expected[2]==1 => update::remote(expected,boot).await,
+                    Ok(expected) if expected[2]==0 && (!boot || expected==update::local(0)) => {
+                        ota=boot;
+                        Ok(update::local(0))
+                    },
+                    _ => Err(RynkError::Invalid),
+                };
+                result.and_then(|id|msg.encode_response(&id))
+            }
             // Read-only NXTKB Device Info V1, via the existing Rynk USB and BLE session.
+            _ if cmd.raw() == 0x584a => msg.decode_request::<()>()
+                .and_then(|_| config_stamp::snapshot(&self.ctx))
+                .and_then(|stamp| msg.encode_response(&stamp)),
             _ if cmd.raw() == 0x5847 => msg.decode_request::<()>()
                 .and_then(|_| msg.encode_response(&NXTKB_DEVICE_INFO)),
             _ if self.requires_unlock(cmd) && !locker.is_unlocked() => Err(RynkError::Locked),
@@ -181,6 +202,8 @@ impl<'a> RynkService<'a> {
         match result {
             Ok(()) => {
                 tx.write_all(msg.frame()).await?;
+                #[cfg(feature="nx_update")]
+                if ota { crate::split::update::reboot(true).await; }
                 Ok(true)
             }
             Err(error) => {
@@ -706,5 +729,10 @@ mod tests {
 // display size LE, USB/BLE extensions, mouse layer, build version, reserved.
 const NXTKB_DEVICE_INFO: [u8; 24] = [
     b'N', b'X', b'D', b'1', 2, if cfg!(feature = "nxtkb-classic") { 1 } else { 2 }, 7, 1, 1, 2, 32, 37,
-    152, 0, 152, 0, 15, 12, 6, 0, 0, 54, 0, 0,
+    152, 0, 152, 0, 15, 12, 6, 0, 0, NX_BUILD, cfg!(feature="nx_update") as u8, 1,
 ];
+
+#[cfg(feature="nx_update")]
+const NX_BUILD:u8=crate::split::update::BUILD;
+#[cfg(not(feature="nx_update"))]
+const NX_BUILD:u8=54;

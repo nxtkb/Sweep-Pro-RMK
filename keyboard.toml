@@ -1,4 +1,5 @@
 [rmk]
+split_central_sleep_timeout_seconds = 3600
 max_combos = 32
 max_auto_mouse_layers = 1
 num_ble_profiles = 5

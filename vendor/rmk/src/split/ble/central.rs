@@ -15,7 +15,7 @@ use super::GattSplitMessage;
 use crate::ble_stack::adv::Adv;
 use crate::ble_stack::scan::{SPLIT_CENTRAL_SCAN_WINDOW, connect, scan_config, start_scan};
 use crate::ble_stack::{CentralCmds, update_ble_phy, update_conn_params, wait_for_stack_started};
-use crate::event::{EventSubscriber, SleepStateEvent, SubscribableEvent};
+
 use crate::sleep::report_activity;
 use crate::split::driver::{PeripheralManager, SplitDriverError, SplitReader, SplitWriter};
 use crate::split::{PeripheralMatrixConfig, SPLIT_MESSAGE_MAX_SIZE, SplitMessage};
@@ -268,7 +268,7 @@ fn sleep_split_conn_params() -> RequestedConnParams {
         RequestedConnParams {
             min_connection_interval: Duration::from_millis(20),
             max_connection_interval: Duration::from_millis(20),
-            max_latency: 200, // 4s
+            max_latency: 19, // 400 ms, below the 1.3 s firmware query timeout
             supervision_timeout: Duration::from_secs(15),
             ..Default::default()
         }
@@ -276,7 +276,7 @@ fn sleep_split_conn_params() -> RequestedConnParams {
         RequestedConnParams {
             min_connection_interval: Duration::from_millis(200),
             max_connection_interval: Duration::from_millis(200),
-            max_latency: 20, // ~4s
+            max_latency: 1, // 400 ms
             supervision_timeout: Duration::from_secs(15),
             ..Default::default()
         }
@@ -618,14 +618,12 @@ async fn update_conn_params_on_sleep_change<
     stack: &'b Stack<'s, C, P>,
     conn: &Connection<'b, P>,
 ) -> Result<(), BleHostError<C::Error>> {
-    let mut sleep_events = SleepStateEvent::subscriber();
+    crate::sleep::LINK_CHANGE.reset();
 
-    let mut sleeping = crate::state::current_sleep_state();
-    if !sleeping {
-        // Restart the idle timeout so service discovery isn't cut short. Asleep
-        // this isn't user activity, so discovery runs on the sleep parameters.
-        report_activity();
-    }
+    // Start every new connection at the normal interval. Slow it only
+    // after the right half has actually accepted an idle request.
+    let mut sleeping = false;
+    report_activity();
 
     let mut sleeping_conn_param_applied = false;
 
@@ -656,7 +654,7 @@ async fn update_conn_params_on_sleep_change<
             }
         }
 
-        sleeping = sleep_events.next_event().await.0;
+        sleeping = crate::sleep::LINK_CHANGE.wait().await;
     }
 }
 

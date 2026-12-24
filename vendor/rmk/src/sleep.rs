@@ -6,15 +6,16 @@
 //! display, and on split centrals the per-link connection-parameter followers
 //! in `split::ble::central`.
 
-use core::sync::atomic::Ordering;
+mod power;
+pub use power::usb_awake;
+pub(crate) use power::{POWER_CHANGE, IDLE_CHANGE, LINK_CHANGE, idle, local_sleep, usb_change};
 
 use embassy_futures::select::{Either, select};
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
 
 use crate::SPLIT_CENTRAL_SLEEP_TIMEOUT_SECONDS;
-use crate::event::{SleepStateEvent, publish_event};
-use crate::state::SLEEPING_STATE;
+
 
 /// Input to [`run_sleep_manager`], same encoding as [`SLEEPING_STATE`]:
 /// - `true`: sleep now, without waiting out the idle timeout
@@ -28,7 +29,7 @@ pub fn report_activity() {
 }
 
 /// Ask the keyboard to sleep now instead of waiting out the idle timeout. Sent
-/// when the host suspends us or when advertising times out.
+/// on explicit suspend or a custom binding.
 pub fn request_sleep() {
     SLEEP_INPUT.signal(true);
 }
@@ -67,16 +68,10 @@ async fn manage_sleep_state(idle_timeout: Duration) -> ! {
                 Either::First(false) => debug!("Activity detected, resetting sleep timeout"),
             }
         }
-        info!("Entering sleep mode");
-        SLEEPING_STATE.store(true, Ordering::Release);
-        publish_event(SleepStateEvent::new(true));
-
-        // Asleep: only activity wakes us; further sleep requests change nothing.
+        // Always notify the other half, even when this half is powered.
+        power::central_idle(true);
         while SLEEP_INPUT.wait().await {}
-
-        info!("Waking up from sleep mode due to activity");
-        SLEEPING_STATE.store(false, Ordering::Release);
-        publish_event(SleepStateEvent::new(false));
+        power::central_idle(false);
     }
 }
 
@@ -141,7 +136,7 @@ mod tests {
 
     #[test]
     fn sleeps_when_idle_and_wakes_on_activity() {
-        use crate::event::{EventSubscriber, SubscribableEvent};
+        use crate::event::{EventSubscriber, SleepStateEvent, SubscribableEvent};
 
         with_sleep_manager(async {
             let mut events = SleepStateEvent::subscriber();

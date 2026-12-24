@@ -598,9 +598,12 @@ impl<'a> KeyMap<'a> {
                 .await
                 .is_err()
             {
-                error!("Failed to read from storage, clearing...");
-                storage.erase_all().await;
-                reboot_keyboard();
+                if cfg!(feature = "nx_update") {
+                    storage.protect();
+                } else {
+                    storage.erase_all().await;
+                    reboot_keyboard();
+                }
             }
         }
 

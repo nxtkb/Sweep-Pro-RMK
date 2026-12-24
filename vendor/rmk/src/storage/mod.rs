@@ -116,19 +116,32 @@ pub async fn new_storage_without_keymap<F: AsyncNorFlash>(flash: F, storage_conf
     Storage::new(flash, &storage_config).await
 }
 
+static PROTECTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub(crate) fn writable() -> bool {
+    !PROTECTED.load(core::sync::atomic::Ordering::Acquire)
+}
+
 pub struct Storage<F: AsyncNorFlash> {
     flash: MapStorage<
         StorageKey,
         F,
         Cache<CalculatedPageStates, ArrayPagePointers<32>, ArrayKeyPointers<StorageKey, 32>, StorageKey>,
     >,
+    protected: bool,
     buffer: [u8; BUFFER_SIZE],
     #[cfg(feature = "host")]
     pub(crate) clear_layout: bool,
 }
 
 impl<F: AsyncNorFlash> Storage<F> {
+    pub(crate) fn protect(&mut self) {
+        self.protected = true;
+        PROTECTED.store(true, core::sync::atomic::Ordering::Release);
+        error!("Unrecognized or unreadable storage; preserving flash");
+    }
+
     pub(crate) async fn fetch(&mut self, key: StorageKey) -> Result<Option<StorageValue>, ()> {
+        if self.protected { return Err(()); }
         self.flash
             .fetch_item(&mut self.buffer, &key)
             .await
@@ -137,6 +150,7 @@ impl<F: AsyncNorFlash> Storage<F> {
 
     #[cfg(feature = "host")]
     pub(crate) async fn for_each_item(&mut self, mut f: impl FnMut(StorageKey, StorageValue)) -> Result<(), ()> {
+        if self.protected { return Ok(()); }
         let mut key_iterator = self
             .flash
             .fetch_all_items(&mut self.buffer)
@@ -163,6 +177,7 @@ impl<F: AsyncNorFlash> Storage<F> {
     pub(crate) fn put(&mut self, item: StorageItem) -> impl Future<Output = Result<(), SSError<F::Error>>> {
         let (key, value) = item.split();
         async move {
+            if self.protected { return Err(SSError::Corrupted {}); }
             self.flash
                 .store_item(&mut self.buffer, &key, &value)
                 .await
@@ -213,14 +228,30 @@ impl<F: AsyncNorFlash> Storage<F> {
         };
         let mut storage = Self {
             flash: MapStorage::new(flash, MapConfig::new(storage_range.clone()), cache()),
+            protected: false,
             buffer: [0; BUFFER_SIZE],
             #[cfg(feature = "host")]
             clear_layout: false,
         };
 
-        let stored = storage.fetch(StorageKey::StorageConfig).await;
+        let mut stored = storage.fetch(StorageKey::StorageConfig).await;
+        if stored.is_err() && !storage_config.clear_storage {
+            stored = storage.fetch(StorageKey::StorageConfig).await;
+        }
+        // Never decode an unknown schema or destroy settings because of a failed
+        // read. Keep USB and explicit factory reset available for recovery.
+        if cfg!(feature = "nx_update") && !storage_config.clear_storage {
+            match &stored {
+                Ok(None) => {} // first boot
+                Ok(Some(StorageValue::StorageConfig(id))) if schema::compatible(*id) => {}
+                _ => {
+                    storage.protect();
+                    return storage;
+                }
+            }
+        }
         if storage_config.clear_storage
-            || !matches!(stored, Ok(Some(StorageValue::StorageConfig(schema_hash))) if schema_hash == SCHEMA_HASH)
+            || !matches!(stored, Ok(Some(StorageValue::StorageConfig(schema_hash))) if schema::compatible(schema_hash))
         {
             debug!("Clearing storage!");
             // An erase never invalidates the cache the probing `fetch` filled, so rebuild the map
@@ -228,13 +259,19 @@ impl<F: AsyncNorFlash> Storage<F> {
             let (mut raw, _) = storage.flash.destroy();
             let _ = raw.erase(storage_range.start, storage_range.end).await;
             storage.flash = MapStorage::new(raw, MapConfig::new(storage_range), cache());
-            let _ = storage.put(StorageItem::StorageConfig(SCHEMA_HASH)).await;
+            if storage.put(StorageItem::StorageConfig(SCHEMA_HASH)).await.is_err() { storage.protect(); }
             // The erase already handed the compiled-in layout the win: reads miss and the RAM
             // defaults stand, so there is nothing for `clear_layout` to overwrite.
         } else {
             #[cfg(feature = "host")]
             {
                 storage.clear_layout = storage_config.clear_layout;
+                // Only a reviewed capacity increase needs to retag the store.
+                if matches!(stored, Ok(Some(StorageValue::StorageConfig(old))) if old != SCHEMA_HASH) {
+                    if storage.put(StorageItem::StorageConfig(SCHEMA_HASH)).await.is_err() {
+                        storage.protect();
+                    }
+                }
             }
         }
 

@@ -20,8 +20,7 @@ use trouble_host::{BondInformation, LongTermKey};
 
 use crate::config;
 
-/// The most one user slot holds. Changing it reframes stored values, but the new
-/// commit also changes [`SCHEMA_HASH`], so the next boot reinitializes on its own.
+/// Bump the storage ABI before changing the slot encoding.
 pub const USER_DATA_MAX_SIZE: usize = 16;
 
 /// Size of a bonded peer's saved client attribute (CCCD) table. Matches trouble-host's
@@ -319,7 +318,7 @@ const fn fnv_hash(mut hash: u32, bytes: &[u8]) -> u32 {
 
 /// FNV-1a over everything that frames stored bytes: rmk version, commit and features.
 /// A mismatch could decode an item as the wrong variant, so the storage is erased.
-pub(crate) const SCHEMA_HASH: u32 = {
+const LEGACY_HASH: u32 = {
     let mut hash = fnv_hash(FNV_OFFSET, env!("CARGO_PKG_VERSION").as_bytes());
     hash = fnv_hash(hash, env!("RMK_COMMIT").as_bytes());
     // Features gate variants of the two enums, shifting their postcard tags.
@@ -333,3 +332,21 @@ pub(crate) const SCHEMA_HASH: u32 = {
     }
     hash
 };
+
+// Production NXTKB images have an explicit storage ABI, independent of the
+// firmware release, logging and radio settings. Non-production builds retain
+// RMK's strict identity. Review the postcard enums before changing the ABI.
+#[cfg(all(feature = "nx_update", feature = "nrf52840_ble", feature = "host", feature = "split", not(feature = "dongle"), feature = "nxtkb-knobs", not(feature = "nxtkb-classic")))]
+#[path = "nxtkb_v1.rs"]
+mod nx;
+#[cfg(all(feature = "nx_update", feature = "nrf52840_ble", feature = "host", feature = "split", not(feature = "dongle"), feature = "nxtkb-knobs", not(feature = "nxtkb-classic")))]
+const PROFILE: (u32, u32) = {
+    core::assert!(USER_DATA_MAX_SIZE == 16 && MACRO_CHUNK_SIZE == 32);
+    nx::identity(cfg!(feature = "usb_log"), crate::MACRO_SPACE_SIZE, crate::COMBO_SIZE, crate::MORSE_SIZE)
+};
+#[cfg(not(all(feature = "nx_update", feature = "nrf52840_ble", feature = "host", feature = "split", not(feature = "dongle"), feature = "nxtkb-knobs", not(feature = "nxtkb-classic"))))]
+const PROFILE: (u32, u32) = (LEGACY_HASH, LEGACY_HASH);
+pub(crate) const SCHEMA_HASH: u32 = PROFILE.0;
+pub(crate) fn compatible(id: u32) -> bool {
+    id == SCHEMA_HASH || id == PROFILE.1
+}

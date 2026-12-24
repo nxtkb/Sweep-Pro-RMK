@@ -36,7 +36,7 @@ use crate::config::{BleBatteryConfig, DeviceConfig, RmkConfig};
 use crate::core_traits::Runnable;
 use crate::event::SubscribableEvent;
 use crate::hid::Report;
-use crate::sleep::{report_activity, request_sleep};
+use crate::sleep::report_activity;
 #[cfg(feature = "split")]
 use crate::split::PeripheralMatrixConfig;
 #[cfg(feature = "split")]
@@ -501,7 +501,7 @@ async fn run_ble_keyboard<
                     profile_manager.set_pairing(None);
                     adv_start = None;
                     set_ble_state(profile_id, BleState::Inactive);
-                    request_sleep();
+                    // Stop advertising only. Keyboard idle is managed independently.
                     continue;
                 }
                 Either3::First(Err(e)) => {

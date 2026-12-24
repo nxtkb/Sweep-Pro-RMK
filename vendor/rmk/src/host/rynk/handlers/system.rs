@@ -61,7 +61,10 @@ impl Handle<GetCapabilities> for RynkService<'_> {
             max_forks: constants::MAX_FORKS as u8,
 
             // Feature flags
-            storage_enabled: cfg!(feature = "storage"),
+            #[cfg(feature = "storage")]
+            storage_enabled: crate::storage::writable(),
+            #[cfg(not(feature = "storage"))]
+            storage_enabled: false,
             lighting_enabled: false, // TODO Phase 6: surface light_service
 
             // Connectivity

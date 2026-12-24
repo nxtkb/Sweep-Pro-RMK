@@ -29,7 +29,7 @@ nxtkb-gestures = { path = "nxtkb-gestures" }
 embedded-hal-async = "1.0"
 embedded-graphics = "=0.8.2"
 embassy-sync = "0.8"
-rmk = { path = "vendor/rmk", default-features = false, features = ["storage", "nrf52840_ble", "split", "async_matrix", "watchdog", "nxtkb-knobs", "use_1m_phy", "ext_adv"] }
+rmk = { path = "vendor/rmk", default-features = false, features = ["storage", "adafruit_bl", "nrf52840_ble", "split", "nx_update", "async_matrix", "watchdog", "nxtkb-knobs", "use_1m_phy", "ext_adv"] }
 cortex-m = "0.7.7"
 cortex-m-rt = "0.7.5"
 embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }

@@ -17,7 +17,7 @@ use crate::ble_stack::ExtAdvCmds;
 use crate::dfu::{SPLIT_RESPONSE_CHANNEL, SplitResponse};
 use crate::event::{
     BatteryStatusEvent, EventSubscriber, KeyboardEvent, LayerChangeEvent, LedIndicatorEvent, PointingEvent,
-    SleepStateEvent, SubscribableEvent, publish_event,
+    SubscribableEvent, publish_event,
 };
 #[cfg(feature = "dfu_split")]
 use crate::event::{DfuCmd, DfuCmdEvent, DfuTarget};
@@ -103,6 +103,7 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                 .ok();
         }
 
+        crate::sleep::POWER_CHANGE.reset();
         let mut key_sub = KeyboardEvent::subscriber();
         let mut pointing_sub = PointingEvent::subscriber();
         let mut battery_sub = BatteryStatusEvent::subscriber();
@@ -113,6 +114,8 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                     e = key_sub.next_message_pure().fuse() => SplitMessage::Key(e),
                     e = pointing_sub.next_message_pure().fuse() => SplitMessage::Pointing(e),
                     e = battery_sub.next_event().fuse() => SplitMessage::BatteryStatus(e),
+                    suspend = crate::sleep::POWER_CHANGE.wait().fuse() =>
+                        SplitMessage::SleepState(crate::sleep::local_sleep(suspend)),
                     f = super::pad_trace::QUEUE.receive().fuse() => SplitMessage::TraceData(f),
                     _ = super::pad::REPORT.wait().fuse() => SplitMessage::PadHealth(super::pad::sensor()),
                 }
@@ -130,6 +133,14 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                             if super::pad::receive(p) {
                                 self.split_driver.write(&SplitMessage::PadAck(p)).await.ok();
                                 super::pad::REPORT.signal(());
+                            }
+                        }
+                        #[cfg(feature="nx_update")]
+                        SplitMessage::NxQuery(boot, expected) => {
+                            let mut id = super::update::local(1);
+                            id[14..].copy_from_slice(&expected[14..]);
+                            if (!boot || expected == id) && self.split_driver.write(&SplitMessage::NxReply(id)).await.is_ok() && boot {
+                                super::update::reboot(true).await;
                             }
                         }
                         SplitMessage::ConnectionStatus(status) => {
@@ -167,7 +178,11 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                             });
                         }
                         SplitMessage::SleepState(sleeping) => {
-                            publish_event(SleepStateEvent::new(sleeping));
+                            // Only acknowledge actual sleep. A USB-powered peer staying
+                            // awake must not continually wake a battery-powered central.
+                            if crate::sleep::local_sleep(sleeping) {
+                                self.split_driver.write(&SplitMessage::SleepState(true)).await.ok();
+                            }
                         }
                         // --- dfu_split: firmware update handlers ---
                         #[cfg(feature = "dfu_split")]

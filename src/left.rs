@@ -250,3 +250,6 @@ async fn main(spawner: Spawner) {
     )
     .await;
 }
+
+#[unsafe(no_mangle)]
+static NXRM_IMAGE: [u8; 12] = rmk::split::update::marker(0);

@@ -361,6 +361,12 @@ impl<I: I2c, R: Wait> Pad<I, R> {
                     monitor=crate::touch_trace::Trace::default();
                     monitor.session=session;
                 }
+                if rmk::sleep::usb_awake() {
+                    last = now;
+                    if idle && self.interval(25).await.is_ok() {
+                        idle = false;
+                    }
+                }
                 if prev != c {
                     if active { log::info!("R28 abort id={} reason=config_change", contact); }
                     if idle && prev[12..15] != c[12..15] {
@@ -429,7 +435,7 @@ impl<I: I2c, R: Wait> Pad<I, R> {
                         log::info!("R28 hold timer {:?}",out);
                         if monitor.session!=0 {monitor.hold(at,out,&c)} else {outputs.send(out).await;}
                     }
-                    if !active && !idle && now - last >= timeout {
+                    if !rmk::sleep::usb_awake() && !active && !idle && now - last >= timeout {
                         // Slow IQS5xx idle scans only. Preserve the active scan period.
                         idle = self.interval(120 - c[14]).await.is_ok();
                     }

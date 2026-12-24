@@ -394,6 +394,8 @@ impl<D: Driver<'static>> UsbTransportBuilder<D> {
 
         #[cfg(any(feature = "host", feature = "dongle"))]
         let (host_reader, host_writer) = host_usb::build_host_usb(&mut builder);
+        #[cfg(feature="nx_update")]
+        crate::split::update::register(&mut builder, 0);
         // After the vendor interface: whichever comes first writes the MS OS header.
         #[cfg(feature = "dongle")]
         dfu_detach::register(&mut builder);
@@ -538,6 +540,8 @@ impl<D: Driver<'static>, S: HostSession> Runnable for UsbTransport<'_, D, S> {
         #[cfg(not(feature = "usb_log"))]
         let logger_task = core::future::pending::<()>();
 
+        #[cfg(feature="nx_update")]
+        let usb_device_task = embassy_futures::join::join(usb_device_task,crate::split::update::usb_reset());
         join5(usb_device_task, writer_task, led_task, host_task, logger_task).await;
         unreachable!("UsbTransport sub-tasks must run forever");
     }
@@ -556,10 +560,12 @@ async fn run_usb_logger<D: Driver<'static>>(logger_class: CdcAcmClass<'static, D
     logger_fut.await;
 }
 
-#[cfg(any(feature = "usb_log", feature = "_dfu"))]
+#[cfg(any(feature = "usb_log", feature = "_dfu", feature="nx_update"))]
 pub async fn run_peripheral_usb<D: Driver<'static>>(driver: D, config: DeviceConfig<'static>) {
     // A peripheral exposes one DFU alternate setting and optional CDC logging.
-    const SIZE: usize = 64 * (1 + cfg!(feature = "usb_log") as usize) * CONFIG_DESC_COPIES;
+    const SIZE: usize = 192 * CONFIG_DESC_COPIES;
+    #[cfg(feature="nx_update")]
+    let config = DeviceConfig { serial_number:crate::split::update::peripheral_serial(), ..config };
     static DESCRIPTORS: StaticCell<[u8; SIZE]> = StaticCell::new();
     #[cfg(feature = "_dfu")]
     let product_name = config.product_name;
@@ -578,6 +584,10 @@ pub async fn run_peripheral_usb<D: Driver<'static>>(driver: D, config: DeviceCon
         0,
     );
 
+    #[cfg(feature="nx_update")]
+    crate::split::update::register(&mut builder, 1);
+    #[cfg(feature="nx_update")]
+    let logger_fut = embassy_futures::join::join(logger_fut,crate::split::update::usb_reset());
     let mut usb_device = builder.build();
 
     ::embassy_futures::join::join(usb_device.run(), logger_fut).await;
@@ -697,12 +707,19 @@ pub(crate) struct UsbDeviceHandler {
     /// Suspended (see `suspended()`), so this always holds Configured while the
     /// device is suspended; kept as a snapshot rather than a hardcoded value so
     /// resume stays correct if another pre-suspend state becomes publishable.
+    local_bus: UsbState,
     pre_suspend: UsbState,
 }
 
 impl UsbDeviceHandler {
+    fn bus_state(&mut self, state: UsbState) {
+        self.local_bus = state;
+        set_usb_state(state);
+    }
+
     fn new() -> Self {
         UsbDeviceHandler {
+            local_bus: UsbState::Disabled,
             pre_suspend: UsbState::Disabled,
         }
     }
@@ -712,17 +729,17 @@ impl Handler for UsbDeviceHandler {
     fn enabled(&mut self, enabled: bool) {
         if enabled {
             info!("Device enabled");
-            set_usb_state(UsbState::Enabled);
+            self.bus_state(UsbState::Enabled);
         } else {
             info!("Device disabled");
-            set_usb_state(UsbState::Disabled);
+            self.bus_state(UsbState::Disabled);
         }
     }
 
     fn reset(&mut self) {
         BOOT_MODE.store(false, Ordering::Relaxed);
         self.pre_suspend = UsbState::Enabled;
-        set_usb_state(UsbState::Enabled);
+        self.bus_state(UsbState::Enabled);
         info!("Bus reset, the Vbus current limit is 100mA");
     }
 
@@ -732,10 +749,10 @@ impl Handler for UsbDeviceHandler {
 
     fn configured(&mut self, configured: bool) {
         if configured {
-            set_usb_state(UsbState::Configured);
+            self.bus_state(UsbState::Configured);
             info!("Device configured, it may now draw up to the configured current from Vbus.")
         } else {
-            set_usb_state(UsbState::Enabled);
+            self.bus_state(UsbState::Enabled);
             info!("Device is no longer configured, the Vbus current limit is 100mA.");
         }
     }
@@ -751,10 +768,10 @@ impl Handler for UsbDeviceHandler {
             // raises SUSPEND ~3 ms after enable — and publishing Suspended there
             // would route reports to endpoints that were never configured,
             // silently dropping keystrokes that BLE could have delivered.
-            let live = current_usb_state();
+            let live = self.local_bus;
             if live == UsbState::Configured {
                 self.pre_suspend = live;
-                set_usb_state(UsbState::Suspended);
+                self.bus_state(UsbState::Suspended);
                 info!(
                     "Device suspended, the Vbus current limit is 500µA (or 2.5mA for high-power devices with remote wakeup enabled)."
                 );
@@ -764,8 +781,8 @@ impl Handler for UsbDeviceHandler {
         } else {
             // Only restore from Suspended; if we're somehow not in Suspended (out-of-order
             // callbacks), don't overwrite — `configured()`/`enabled()` will resync.
-            if current_usb_state() == UsbState::Suspended {
-                set_usb_state(self.pre_suspend);
+            if self.local_bus == UsbState::Suspended {
+                self.bus_state(self.pre_suspend);
             }
             info!(
                 "Device resumed, the Vbus current limit is 500µA (or 2.5mA for high-power devices with remote wakeup enabled)."

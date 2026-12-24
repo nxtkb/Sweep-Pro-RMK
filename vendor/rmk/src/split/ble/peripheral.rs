@@ -14,7 +14,7 @@ use crate::ble_stack::ExtAdvCmds;
 use crate::ble_stack::adv::{Adv, advertise};
 #[cfg(feature = "custom_message")]
 use crate::custom_message::{CustomMessage, CustomMessageTarget, forward};
-use crate::event::{CentralConnectedEvent, KeyboardEvent, SleepStateEvent, SubscribableEvent, publish_event};
+use crate::event::{CentralConnectedEvent, KeyboardEvent, SubscribableEvent, publish_event};
 use crate::split::driver::{SplitDriverError, SplitReader, SplitWriter};
 use crate::split::peripheral::SplitPeripheral;
 use crate::state::update_status;
@@ -229,7 +229,7 @@ pub async fn initialize_nrf_ble_split_peripheral_and_run<
         loop {
             update_status(|c| *c = ConnectionStatus::new());
             publish_event(CentralConnectedEvent { connected: false });
-            publish_event(SleepStateEvent::new(false));
+            crate::sleep::local_sleep(false);
             match split_peripheral_advertise(id, central_addr, &mut peripheral, &server).await {
                 Ok(conn) => {
                     info!("Connected to the central");
@@ -265,10 +265,16 @@ pub async fn initialize_nrf_ble_split_peripheral_and_run<
                 Err(BleHostError::BleHost(Error::Timeout)) => {
                     // Timeout, wait new keys to continue
                     error!("Connect to central timeout");
-                    publish_event(SleepStateEvent::new(true));
-                    let mut sub = KeyboardEvent::subscriber();
-                    sub.clear();
-                    let _ = sub.next_message_pure().await;
+                    crate::sleep::POWER_CHANGE.reset();
+                    if crate::sleep::local_sleep(true) {
+                        let mut sub = KeyboardEvent::subscriber();
+                        sub.clear();
+                        let _ = embassy_futures::select::select(
+                            sub.next_message_pure(), crate::sleep::POWER_CHANGE.wait()
+                        ).await;
+                    } else {
+                        Timer::after_millis(500).await;
+                    }
                     continue;
                 }
                 Err(e) => {
