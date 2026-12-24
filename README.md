@@ -31,6 +31,6 @@ tools/build-pair.sh classic
 
 - src/left.rs 同时注册 0xB5 墨水屏服务和 0xB6 触控板服务。墨水屏支持 INK1、AI01、CLK1、HOM1。src/pad_store.rs 负责 TPD1、CRC 和触控板配置持久化。src/gesture.rs 和 nxtkb-gestures 处理触摸数据。
 - vendor/ 基于 rmk-rs/rmk 的 6c44ea32eafb1774caa389846b1a4d64b6c32c87，包含键位处理、分体触控板配置与确认逻辑。升级时需要一并检查 vendor/rmk/src/split 和 vendor/rmk/src/keymap。
-- 下面的地址区间不含末端。应用为 0x26000–0xD0000，左手墨水屏为 0xD0000–0xDC000，左手触控板为 0xDC000–0xDE000，RMK 配对和键位为 0xE8000–0xEC000。
+- 下面的地址区间不含末端。应用为 0x26000–0xAD000（nice!nano 0.6.0 UF2 上限），左手墨水屏双区为 0xD0000–0xD8000 和 0xDE000–0xE6000（保留 0xD6000 旧区读取，首次迁移写高区），设备名双区为 0xE6000–0xE8000，左手触控板为 0xDC000–0xDE000，RMK 配对和键位为 0xE8000–0xEC000。
 - vendor/rmk/build.rs 保留原有左手 Clock 和右手 R9 的存储格式标识。RMK 还会比较版本、特性和容量。改变序列化格式时需更新标识或提供迁移方案，避免以旧格式读取新数据。历史固件的配置不保证跨版保留。
 - [早期混合手势记录](GESTURES.md) 供追溯设计和测试用例。现行构建和刷写步骤以本页为准。

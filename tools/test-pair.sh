@@ -2,6 +2,7 @@
 # Host tests need no USB connection. Build in target/ so no binaries are tracked.
 set -eu
 cd "$(dirname "$0")/.."
+python3 tools/pack-display.py --check
 mkdir -p target/pair-tests
 for test in battery_tiles epd_timing epd_health ink_links ink_clock ink_typing ink_book ink_zh ink_trackpad pad_health; do
     rustc --edition 2024 --test "src/$test.rs" -o "target/pair-tests/$test"

@@ -59,10 +59,21 @@ impl DrawTarget for Frame {
 mod battery_tiles;
 
 impl Frame {
-    fn tile(&mut self, sheet: &[u8], idx: usize, (w, h): (usize, usize), x: i32, y: i32) {
-        let len = w * h / 8;
-        let raw = ImageRaw::<BinaryColor>::new(&sheet[idx * len..(idx + 1) * len], w as u32);
-        Image::new(&raw, Point::new(x, y)).draw(self).unwrap();
+    // Byte-aligned sheets share identical scanlines across all states.
+    fn tile(
+        &mut self,
+        sheet: &[u8],
+        idx: usize,
+        (stride, height, count): (usize, usize, usize),
+        x_byte: usize,
+        y: usize,
+    ) {
+        let (indices, rows) = sheet.split_at(height * count);
+        for row in 0..height {
+            let dest = (y + row) * STRIDE + x_byte;
+            let start = indices[idx * height + row] as usize * stride;
+            self.0[dest..dest + stride].copy_from_slice(&rows[start..start + stride]);
+        }
     }
     pub fn render(&mut self, s: VisualState) {
         self.0.fill(255);
@@ -79,9 +90,9 @@ impl Frame {
             usize::from(s.ble_bonded)
         };
         self.tile(
-            include_bytes!("u3b/output.bin"),
+            include_bytes!("u3b/output.rows"),
             (source * 3 + link) * 5 + s.ble_profile.min(4) as usize,
-            (48, 24),
+            (6, 24, 45),
             0,
             0,
         );
@@ -111,39 +122,77 @@ impl Frame {
                 s.right_charging,
             ),
         ];
-        let widths = include_bytes!("u3b/widths.bin");
-        let widest = rows.iter().flatten().map(|&i| widths[i]).max().unwrap_or(0);
+        let widest = rows
+            .iter()
+            .flatten()
+            .map(|&i| battery_tiles::width(i))
+            .max()
+            .unwrap_or(0);
         for (row, i) in rows.into_iter().flatten().enumerate() {
-            self.tile(
-                &battery_tiles::unpack(i),
-                0,
-                (64, 14),
-                88 + i32::from(widths[i]) - i32::from(widest),
-                14 * row as i32,
-            );
+            let tile = battery_tiles::unpack(i);
+            let raw = ImageRaw::<BinaryColor>::new(&tile, 64);
+            let x = 88 + i32::from(battery_tiles::width(i)) - i32::from(widest);
+            Image::new(&raw, Point::new(x, 14 * row as i32))
+                .draw(self)
+                .unwrap();
         }
         self.tile(
-            include_bytes!("u3b/center.bin"),
+            include_bytes!("u3b/center.rows"),
             usize::from(s.right_connected),
-            (152, 82),
+            (19, 82, 2),
             0,
             32,
         );
         if (7..=9).contains(&s.layer) {
-            use embedded_graphics::{mono_font::{ascii::FONT_10X20, MonoTextStyle}, text::Text};
+            use embedded_graphics::{
+                mono_font::{MonoTextStyle, ascii::FONT_10X20},
+                text::Text,
+            };
             let label = ["L7", "L8", "L9"][(s.layer - 7) as usize];
-            Text::new(label, Point::new(4, 146), MonoTextStyle::new(&FONT_10X20, BinaryColor::Off))
-                .draw(self).unwrap();
+            Text::new(
+                label,
+                Point::new(4, 146),
+                MonoTextStyle::new(&FONT_10X20, BinaryColor::Off),
+            )
+            .draw(self)
+            .unwrap();
         } else {
-            self.tile(include_bytes!("u3b/layers.bin"), s.layer.min(5) as usize, (64, 23), 0, 129);
+            self.tile(
+                include_bytes!("u3b/layers.rows"),
+                s.layer.min(5) as usize,
+                (8, 23, 6),
+                0,
+                129,
+            );
         }
         let mods = (s.mods | (s.mods >> 4)) & 15;
         self.tile(
-            include_bytes!("u3b/keys.bin"),
+            include_bytes!("u3b/keys.rows"),
             mods as usize + 16 * usize::from(s.caps),
-            (88, 23),
-            64,
+            (11, 23, 32),
+            8,
             129,
         );
     }
+}
+
+#[test]
+fn all_shared_scanlines_match_original_sheets() {
+    macro_rules! check {
+        ($name:literal, $stride:expr, $height:expr, $count:expr) => {{
+            let raw = include_bytes!(concat!("u3b/", $name, ".bin"));
+            let packed = include_bytes!(concat!("u3b/", $name, ".rows"));
+            for (i, tile) in raw.chunks_exact($stride * $height).enumerate() {
+                let mut frame = Frame([0; FRAME_SIZE]);
+                frame.tile(packed, i, ($stride, $height, $count), 0, 0);
+                for (y, row) in tile.chunks_exact($stride).enumerate() {
+                    assert_eq!(&frame.0[y * STRIDE..y * STRIDE + $stride], row);
+                }
+            }
+        }};
+    }
+    check!("output", 6, 24, 45);
+    check!("center", 19, 82, 2);
+    check!("layers", 8, 23, 6);
+    check!("keys", 11, 23, 32);
 }

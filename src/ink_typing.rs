@@ -84,25 +84,35 @@ fn dot(out: &mut Pixels, x: usize, y: usize, white: bool) {
 }
 
 // Strikes generated with desktop/tools/typing-font.cjs from inkDigits.ts.
-// Records contain ASCII, width, nominal height, then packed MSB-first pixels.
+// tools/pack-display.py shares ink spans across sizes without scaling glyphs.
 fn glyph(out: &mut Pixels, ch: u8, x: usize, y: usize, w: usize, h: usize, white: bool) {
     if ch == b' ' {
         return;
     }
-    let mut font = &include_bytes!("fonts/typing.bin")[..];
+    let data = include_bytes!("fonts/typing.rows");
+    let (pool, mut font) = data[2..].split_at(u16::from_le_bytes([data[0], data[1]]) as usize);
     while !font.is_empty() {
-        let width = font[1] as usize;
-        let pixels = width * (42 * font[2] as usize).div_ceil(36);
-        let len = pixels.div_ceil(8);
+        let len = font[3] as usize;
         if font[..3] == [ch, w as u8, h as u8] {
-            for i in 0..pixels {
-                if font[3 + i / 8] & (128 >> (i % 8)) != 0 {
-                    dot(out, x + i % w, y + i / w, white)
+            let mut top = y;
+            for pair in font[4..4 + len].chunks_exact(2) {
+                let token = u16::from_le_bytes([pair[0], pair[1]]) as usize;
+                let bottom = top + (token >> 12) + 1;
+                for span in pool[token & 0xfff..].chunks_exact(2) {
+                    for row in top..bottom {
+                        for col in span[0]..(span[1] & 127) {
+                            dot(out, x + col as usize, row, white);
+                        }
+                    }
+                    if span[1] & 128 != 0 {
+                        break;
+                    }
                 }
+                top = bottom;
             }
             return;
         }
-        font = &font[3 + len..];
+        font = &font[4 + len..];
     }
     debug_assert!(false, "missing strike {ch} {w} {h}");
 }
@@ -307,5 +317,26 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn all_typing_strikes_match_original_pixels() {
+    let mut font = &include_bytes!("fonts/typing.bin")[..];
+    while !font.is_empty() {
+        let [ch, w, h] = [font[0] as usize, font[1] as usize, font[2] as usize];
+        let pixels = w * (42 * h).div_ceil(36);
+        for white in [true, false] {
+            let mut expected = [if white { 0 } else { 255 }; 19 * 152];
+            let mut actual = expected;
+            for i in 0..pixels {
+                if font[3 + i / 8] & (128 >> (i % 8)) != 0 {
+                    dot(&mut expected, 3 + i % w, 1 + i / w, white);
+                }
+            }
+            glyph(&mut actual, ch as u8, 3, 1, w, h, white);
+            assert!(actual == expected, "strike {ch} {w} {h}");
+        }
+        font = &font[3 + pixels.div_ceil(8)..];
     }
 }

@@ -18,7 +18,7 @@ const PCB: u8 = if cfg!(feature = "nxtkb-classic") {
 } else {
     2
 };
-pub const BUILD: u8 = if cfg!(feature = "nxtkb-classic") { 71 } else { 70 };
+pub const BUILD: u8 = if cfg!(feature = "nxtkb-classic") { 72 } else { 70 };
 static USB_BOOT: Signal<RawMutex, ()> = Signal::new();
 static REQUEST: Signal<RawMutex, (Instant, bool, Record)> = Signal::new();
 pub(crate) static ANSWER: Signal<RawMutex, Record> = Signal::new();
