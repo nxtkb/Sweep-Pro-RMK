@@ -10,11 +10,12 @@
 
 | 硬件版本 | 文件名前缀 |
 |---|---|
-| Classic · 圆形 Cirque | Sweep-Pro-RMK-Classic-Cirque |
-| U3B · TPS43 或 TPS65 | Sweep-Pro-RMK-U3B |
-| 早期 Classic · 仅限原有 2/1 机型 | Sweep-Pro-RMK-Classic |
+| Sweep Pro · Cirque | Sweep-Pro-RMK-Classic-Cirque |
+| Sweep Pro · TPS（TPS43 / TPS65） | Sweep-Pro-RMK-U3B |
 
-Cirque uses Classic wiring. TPS43 and TPS65 share the U3B pair. The earlier Classic firmware is for the separate legacy PCB only. All variants share one product version.
+文件前缀沿用原有硬件标识，方便已安装的 APP 识别更新。早期 2/1 设备已停止提供新固件，请勿混刷。
+
+TPS43 and TPS65 use the same TPS firmware. Legacy 2/1 devices cannot use either package.
 
 在 NXTKB App 的「设备与备份」中先备份键位，再检查更新。手动刷写时，选择同一版本、相同前缀的 `-Left.uf2` 和 `-Right.uf2`，分别用于左手与右手。若下载页没有对应文件，请继续使用当前固件。旧版本仅适用于该版本说明中列出的硬件。
 

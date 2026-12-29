@@ -10,7 +10,8 @@
       "wiring": "Classic",
       "trackpads": [
         "Cirque"
-      ]
+      ],
+      "title": "Sweep Pro · Cirque"
     },
     {
       "id": "u3b",
@@ -19,16 +20,8 @@
       "trackpads": [
         "TPS43",
         "TPS65"
-      ]
-    },
-    {
-      "id": "classic",
-      "pcb": 1,
-      "wiring": "Legacy Classic",
-      "trackpads": [
-        "TPS43",
-        "TPS65"
-      ]
+      ],
+      "title": "Sweep Pro · TPS"
     }
   ]
 }
